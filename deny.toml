@@ -1,0 +1,24 @@
+[advisories]
+unmaintained = "all"
+yanked = "deny"
+
+[licenses]
+allow = ["Apache-2.0", "BSD-3-Clause", "MIT", "Unicode-3.0", "Zlib"]
+private = { ignore = true }
+
+[bans]
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = [
+    { crate = "axum", wrappers = ["api", "health-http", "platform"] },
+    { crate = "sqlx", wrappers = ["api", "health-postgres", "platform"] },
+    { crate = "platform", wrappers = ["api"] },
+    { crate = "health", wrappers = ["api", "health-http", "health-postgres"] },
+    { crate = "health-http", wrappers = ["api"] },
+    { crate = "health-postgres", wrappers = ["api"] },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+required-git-spec = "rev"

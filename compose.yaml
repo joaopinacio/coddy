@@ -1,0 +1,36 @@
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: coddy
+      POSTGRES_PASSWORD: coddy
+      POSTGRES_DB: coddy
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U coddy"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  backend:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://coddy:coddy@db:5432/coddy
+      ADDRESS: 0.0.0.0:3000
+      LOG_FILTER: info
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - repo-cache:/var/lib/coddy/repos
+      - credentials:/var/lib/coddy/credentials
+
+volumes:
+  db-data:
+  repo-cache:
+  credentials:

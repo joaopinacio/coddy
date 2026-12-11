@@ -1,0 +1,48 @@
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1.0.105"
+axum = "0.8.9"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.154"
+sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "time"] }
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
+tower = "0.5.3"
+tower-http = { version = "0.7.1", features = ["catch-panic", "timeout", "trace"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["ansi", "env-filter", "fmt"] }
+
+health = { path = "crates/health" }
+health-http = { path = "crates/health-http" }
+health-postgres = { path = "crates/health-postgres" }
+platform = { path = "crates/platform" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+allow_attributes_without_reason = "deny"
+await_holding_lock = "deny"
+dbg_macro = "deny"
+print_stderr = "deny"
+print_stdout = "deny"
+todo = "deny"
+unimplemented = "deny"
+unwrap_used = "deny"
+
+[workspace.lints.cargo]
+unused_dependencies = "deny"
+
+[profile.release]
+debug = "line-tables-only"
+overflow-checks = true
+panic = "unwind"
