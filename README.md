@@ -108,7 +108,7 @@ Review agents run in separate runner containers that cannot reach the database, 
 
 The `db` service is also on `db_host_net`, a normal network with no other member, only so its port stays published on `127.0.0.1` for development. Docker does not publish ports of containers that sit only on internal networks.
 
-A runner sits on `runner_net` alone, so it has no default route and no DNS for anything but `backend` and `egress-proxy`. It runs as a non-root user with `cap_drop: ALL`, `no-new-privileges`, a read-only root filesystem with a tmpfs `/tmp`, pid, memory and CPU limits, no Docker socket and no repository cache. It mounts the `snapshots` volume read-only. Its only environment is the runner token, the backend URL, the provider choice and the proxy variables.
+A runner sits on `runner_net` alone, so it has no default route and no DNS for anything but `backend` and `egress-proxy`. It runs as a non-root user with `cap_drop: ALL`, `no-new-privileges`, a read-only root filesystem with a tmpfs `/tmp`, pid, memory and CPU limits, no Docker socket and no repository cache. It mounts the `snapshots` volume read-only. Its only environment is the runner token, the backend URL, the provider choice, the provider credential (empty unless you set one) and the proxy variables.
 
 Runners pull work, the backend never connects to them. The backend serves an internal runner API on `CODDY_RUNNER_ADDRESS` (default `0.0.0.0:3001`), reachable on `runner_net` only and never published on the host. It needs `Authorization: Bearer <CODDY_RUNNER_TOKEN>`, and the user token does not work there, nor the runner token on the user API.
 
@@ -121,11 +121,36 @@ Runners pull work, the backend never connects to them. The backend serves an int
 
 A claim takes a lease of `CODDY_TASK_LEASE_SECS`. A runner that stops heartbeating loses the task: another claim takes it after the lease expires, up to 3 attempts, and the first runner's late reports get `409 lease_lost`. A reported failure is final. A task past its deadline fails with `deadline_exceeded`.
 
-The runner runs the provider in its own process group with an empty environment, a timeout from the task deadline and a cap on output size, and kills the whole group on timeout or lease loss. Only the `fake` provider exists for now (`CODDY_FAKE_BEHAVIOR` is `ok`, `slow` or `crash`, and a prompt id `fake-ok`, `fake-slow` or `fake-crash` overrides it per task).
+The runner runs the provider in its own process group with an empty environment, a timeout from the task deadline and a cap on output size, and kills the whole group on timeout or lease loss. The `fake` provider is the default (`CODDY_FAKE_BEHAVIOR` is `ok`, `slow` or `crash`, and a prompt id `fake-ok`, `fake-slow` or `fake-crash` overrides it per task). The `claude` provider is described below.
 
 All outbound traffic from a runner goes through `egress-proxy` (Squid), set with `HTTPS_PROXY`. It accepts only `CONNECT` to port 443 of the hosts in `proxy/allowlist.txt` (`api.anthropic.com`, `claude.ai`, `platform.claude.com`, one per line, exact names) and answers `403` to everything else: IP literals, private and link-local ranges, the Docker host, other containers, GitHub. Edit the file and restart the proxy to change the allowlist. Replicas default to 2, change them with `CODDY_RUNNER_REPLICAS`.
 
 `scripts/verify-isolation.sh` starts the stack under a throwaway project name with random secrets and a fake upstream standing in for `api.anthropic.com`, then checks every runner replica with `docker exec` (network reach, proxy decisions, mounts, capabilities, user, limits). It prints one `PASS` or `FAIL` line per check, exits non-zero on any failure and removes everything it created. Set `KEEP_STACK=1` to leave it running. It needs Docker with Compose v2 and `curl`.
+
+## Claude Code provider
+
+With `CODDY_RUNNER_PROVIDER=claude` the runner reviews a snapshot by running the Claude Code CLI (`claude -p`, version pinned in the `Dockerfile`, checksum verified at build time) with the snapshot as its working directory. Nothing else changes: the runner stays on `runner_net`, and the CLI reaches Anthropic only through `egress-proxy`.
+
+The CLI gets read-only tools (`Read`, `Grep`, `Glob`), a permission mode that never prompts (`dontAsk`), no MCP servers, no project settings, no session files and no auto-update. The prompt is sent over stdin. The process starts with an explicit environment: a fresh `HOME` under `/tmp`, the credential, the proxy variables, a UTF-8 locale and the switches that turn off telemetry, error reporting and non-essential traffic. Nothing else from the runner environment reaches it. The credential never goes into a command line, and it is removed from every error message and from the output.
+
+Set exactly one credential in `.env` and switch the provider:
+
+```sh
+CODDY_RUNNER_PROVIDER=claude
+CLAUDE_CODE_OAUTH_TOKEN=...   # from `claude setup-token`, uses your Claude subscription
+# or
+ANTHROPIC_API_KEY=...         # an API key from the Claude Console, billed per use
+```
+
+The runner refuses to start with the `claude` provider and no credential, or with both. Without `CODDY_RUNNER_PROVIDER=claude` the credential variables are ignored.
+
+A failed run is classified so a review can end as inconclusive with a reason: `auth_failed` (missing, invalid, expired or revoked credential, account on hold), `rate_limited` (rate limit or subscription usage limit), `overloaded`, `timeout`, `crashed`, `output_too_large` or `provider_error` (turn limit, unreadable output). A task result is the CLI JSON envelope: the answer in `result` (or `structured_output`), `usage` tokens, `total_cost_usd`, `duration_ms` and `num_turns`.
+
+### Subscription terms
+
+Anthropic's Claude Code legal page says OAuth sign-in "is intended exclusively for purchasers of Claude Free, Pro, Max, Ultra, Team, and Enterprise subscription plans and is designed to support ordinary use of Claude Code", and that developers building products or services, including with the Agent SDK, "should use API key authentication through Claude Console". It forbids third-party developers to "route requests through Free, Pro, Max, or Ultra plan credentials on behalf of their users" and to "collect, store, or intermediate Claude.ai credentials or session tokens". It also says that nothing prevents "an end user from signing in to the unmodified Claude Code binary with their own Claude subscription, including where a platform hosts Claude Code".
+
+Running your own Coddy for your own repositories with your own `claude setup-token` token fits the last sentence, because the binary is unmodified and the account owner is the only user. Anthropic does not describe a self-hosted automated review service as ordinary, individual usage, though, and a long-lived token kept in `.env` is stored by you. Treat the subscription token as a gray area and use `ANTHROPIC_API_KEY` for anything shared, hosted for others or run at volume. Sources: https://code.claude.com/docs/en/legal-and-compliance, https://code.claude.com/docs/en/authentication, https://www.anthropic.com/legal/consumer-terms.
 
 ## Configuration
 
@@ -158,8 +183,14 @@ Runner container variables (set by Compose):
 | `CODDY_RUNNER_TOKEN` | none, required | Same value as the backend |
 | `CODDY_RUNNER_ID` | `HOSTNAME`, else `runner` | Name shown in the backend |
 | `CODDY_SNAPSHOT_DIR` | `/var/lib/coddy/snapshots` | Read-only snapshot root. Task paths outside it are refused |
-| `CODDY_RUNNER_PROVIDER` | `fake` | Provider adapter |
+| `CODDY_RUNNER_PROVIDER` | `fake` | Provider adapter: `fake` or `claude` |
 | `CODDY_FAKE_BEHAVIOR` | `ok` | `ok`, `slow` or `crash` |
+| `CLAUDE_CODE_OAUTH_TOKEN` | none | Claude provider only. Token from `claude setup-token`. Set this or `ANTHROPIC_API_KEY`, not both |
+| `ANTHROPIC_API_KEY` | none | Claude provider only. Claude Console API key |
+| `CODDY_CLAUDE_MODEL` | the CLI default | Claude provider only. Model alias or name passed as `--model` |
+| `CODDY_CLAUDE_MAX_TURNS` | `30` | Claude provider only. Turn limit passed as `--max-turns` |
+| `CODDY_CLAUDE_BIN` | `/usr/local/bin/claude` | Claude provider only. Absolute path of the CLI |
+| `CODDY_CLAUDE_WORK_DIR` | `/tmp` | Claude provider only. Writable directory that holds each run's `HOME` |
 | `CODDY_RUNNER_POLL_INTERVAL_SECS` | `2` | Wait between claims when no task is waiting |
 | `CODDY_RUNNER_MAX_OUTPUT_BYTES` | `1048576` | Provider output over this fails the task |
 
@@ -177,4 +208,4 @@ The tests also need `git` and `sh` on the `PATH`.
 
 ## Status
 
-Early development. GitHub sign-in and repository selection work. The repository cache is tested against local remotes, not yet against github.com. Pull requests are polled and review jobs are queued, tested against a mock of the GitHub API, not yet against github.com. Review snapshots are built and tested against local repositories, but no job calls them yet. Runners, the runner API and the egress proxy work with a fake provider and are checked by `scripts/verify-isolation.sh`. No real provider and no reviews yet.
+Early development. GitHub sign-in and repository selection work. The repository cache is tested against local remotes, not yet against github.com. Pull requests are polled and review jobs are queued, tested against a mock of the GitHub API, not yet against github.com. Review snapshots are built and tested against local repositories, but no job calls them yet. Runners, the runner API and the egress proxy work with a fake provider and are checked by `scripts/verify-isolation.sh`. The Claude Code provider is tested against a fake `claude` script and the real binary starts inside the runner, but no real review has run yet (it needs a credential). No reviews yet.
