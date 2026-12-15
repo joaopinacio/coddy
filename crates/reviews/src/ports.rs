@@ -5,8 +5,8 @@ use time::OffsetDateTime;
 
 use crate::domain::{
     AgentFailure, ExecutionId, Finding, InconclusiveReason, Opened, PullNumber, RepositoryId,
-    RepositoryRef, ReviewDetail, ReviewError, ReviewId, ReviewQuery, ReviewRequest, ReviewSummary,
-    RoundId, Sha, SnapshotSpec, TaskRef, Usage,
+    RepositoryRef, ReviewDetail, ReviewError, ReviewHead, ReviewId, ReviewQuery, ReviewRequest,
+    ReviewSummary, RoundId, Sha, SnapshotSpec, TaskRef, Usage,
 };
 use crate::validate::{FinderOutput, Material};
 
@@ -19,6 +19,11 @@ pub trait ReviewStore: Send + Sync + 'static {
     fn list(
         &self,
         query: &ReviewQuery,
+    ) -> impl Future<Output = Result<Vec<ReviewSummary>, ReviewError>> + Send;
+
+    fn for_heads(
+        &self,
+        heads: &[ReviewHead],
     ) -> impl Future<Output = Result<Vec<ReviewSummary>, ReviewError>> + Send;
 }
 

@@ -8,8 +8,8 @@ macro_rules! review_columns {
 mod rows;
 
 use reviews::domain::{
-    InconclusiveReason, Opened, ReviewDetail, ReviewError, ReviewId, ReviewQuery, ReviewRequest,
-    ReviewRound, ReviewSummary, RoundId,
+    InconclusiveReason, Opened, ReviewDetail, ReviewError, ReviewHead, ReviewId, ReviewQuery,
+    ReviewRequest, ReviewRound, ReviewSummary, RoundId,
 };
 use reviews::ports::{
     Completion, DueRetry, FailedExecution, NewExecution, ReviewStore, ReviewWriter,
@@ -516,10 +516,35 @@ impl ReviewStore for PgReviewStore {
         .bind(name)
         .bind(query.number.map(|number| number.get()))
         .bind(query.before.map(|id| id.0))
-        .bind(i64::from(query.limit.clamp(1, ReviewQuery::MAX_LIMIT)))
+        .bind(i64::from(query.limit.clamp(1, ReviewQuery::MAX_LIMIT + 1)))
         .fetch_all(&self.pool)
         .await
         .map_err(|error| failed(error, "list reviews"))?;
+        rows.iter().map(convert::summary).collect()
+    }
+
+    async fn for_heads(&self, heads: &[ReviewHead]) -> Result<Vec<ReviewSummary>, ReviewError> {
+        if heads.is_empty() {
+            return Ok(Vec::new());
+        }
+        let repositories: Vec<i64> = heads.iter().map(|head| head.repository.0).collect();
+        let numbers: Vec<i64> = heads.iter().map(|head| head.number.get()).collect();
+        let shas: Vec<&str> = heads.iter().map(|head| head.head.as_str()).collect();
+        let rows = sqlx::query(concat!(
+            "SELECT ",
+            review_columns!(),
+            ", (SELECT count(*) FROM findings f JOIN review_rounds r ON r.id = f.round_id \
+                 WHERE r.review_id = reviews.id) AS finding_count \
+             FROM reviews \
+             WHERE (repository_id, pull_number, head_sha) IN \
+                (SELECT * FROM unnest($1::bigint[], $2::bigint[], $3::text[]))"
+        ))
+        .bind(&repositories)
+        .bind(&numbers)
+        .bind(&shas)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| failed(error, "read reviews by head"))?;
         rows.iter().map(convert::summary).collect()
     }
 }

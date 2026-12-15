@@ -431,6 +431,13 @@ pub struct ReviewSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewHead {
+    pub repository: RepositoryId,
+    pub number: PullNumber,
+    pub head: Sha,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewQuery {
     pub repository: Option<(Owner, RepoName)>,
     pub number: Option<PullNumber>,

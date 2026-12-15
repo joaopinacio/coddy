@@ -1,10 +1,11 @@
 use reviews::domain::{
-    InconclusiveReason, Owner, PullNumber, RepoName, ReviewId, ReviewQuery, ReviewStatus,
+    InconclusiveReason, Owner, PullNumber, RepoName, RepositoryId, ReviewHead, ReviewId,
+    ReviewQuery, ReviewStatus, Sha,
 };
 use reviews::ports::{ReviewStore, ReviewWriter};
 use sqlx::PgPool;
 
-use crate::support::{completion, finding, request, request_in, started, store, t0};
+use crate::support::{completion, finding, request, request_in, sha, started, store, t0};
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn an_unknown_review_is_none(pool: PgPool) {
@@ -99,4 +100,50 @@ async fn the_list_pages_with_a_cursor_and_caps_the_limit(pool: PgPool) {
     assert_eq!(numbers(&second), [3, 2]);
     assert_eq!(ReviewQuery::latest(10_000).limit, ReviewQuery::MAX_LIMIT);
     assert_eq!(ReviewQuery::latest(0).limit, 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn reviews_are_found_by_repository_pull_request_and_head_sha(pool: PgPool) {
+    let store = store(&pool);
+    let finished = started(&store, &request(1, 'a')).await;
+    store
+        .complete(&completion(&finished, vec![finding(3, "a")]), t0())
+        .await
+        .unwrap();
+    let other_head = store.open(&request(1, 'c'), t0()).await.unwrap().review.id;
+    store.open(&request(2, 'a'), t0()).await.unwrap();
+    store
+        .open(&request_in(9, "octocat", "hello", 1, 'a'), t0())
+        .await
+        .unwrap();
+    let head = |repository: i64, number: i64, seed: char| ReviewHead {
+        repository: RepositoryId(repository),
+        number: PullNumber::new(number).unwrap(),
+        head: Sha::parse(&sha(seed)).unwrap(),
+    };
+
+    let found = store
+        .for_heads(&[
+            head(7, 1, 'a'),
+            head(7, 1, 'c'),
+            head(7, 5, 'a'),
+            head(7, 1, 'd'),
+        ])
+        .await
+        .unwrap();
+
+    let shown: Vec<_> = found
+        .iter()
+        .map(|entry| {
+            (
+                entry.review.id,
+                entry.review.status.name(),
+                entry.finding_count,
+            )
+        })
+        .collect();
+    assert_eq!(shown.len(), 2, "{shown:?}");
+    assert!(shown.contains(&(finished.review, "completed", 1)));
+    assert!(shown.contains(&(other_head, "queued", 0)));
+    assert!(store.for_heads(&[]).await.unwrap().is_empty());
 }
