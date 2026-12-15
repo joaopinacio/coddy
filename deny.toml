@@ -26,6 +26,7 @@ deny = [
     { crate = "jobs", wrappers = ["api", "jobs-postgres"] },
     { crate = "jobs-postgres", wrappers = ["api"] },
     { crate = "repo-cache", wrappers = ["api", "repo-cache-git"] },
+    { crate = "repo-cache-git", wrappers = ["api"] },
     { crate = "repositories", wrappers = ["api", "repositories-github", "repositories-http", "repositories-postgres"] },
     { crate = "repositories-github", wrappers = ["api"] },
     { crate = "repositories-http", wrappers = ["api"] },

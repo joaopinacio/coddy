@@ -16,6 +16,7 @@ reqwest = { version = "0.13.5", default-features = false, features = ["form", "j
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.154"
 sqlx = { version = "0.9.1", default-features = false, features = ["json", "postgres", "runtime-tokio", "time"] }
+tempfile = "3.27.0"
 thiserror = "2.0.21"
 time = { version = "0.3.55", features = ["serde-well-known"] }
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
@@ -26,6 +27,7 @@ wiremock = "0.6.5"
 tracing-subscriber = { version = "0.3.23", features = ["ansi", "env-filter", "fmt"] }
 
 repo-cache = { path = "crates/repo-cache" }
+repo-cache-git = { path = "crates/repo-cache-git" }
 repositories = { path = "crates/repositories" }
 repositories-github = { path = "crates/repositories-github" }
 repositories-http = { path = "crates/repositories-http" }
