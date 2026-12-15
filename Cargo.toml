@@ -57,6 +57,7 @@ platform = { path = "crates/platform" }
 pull-requests = { path = "crates/pull-requests" }
 pull-requests-github = { path = "crates/pull-requests-github" }
 pull-requests-postgres = { path = "crates/pull-requests-postgres" }
+reviews = { path = "crates/reviews" }
 snapshots = { path = "crates/snapshots" }
 snapshots-git = { path = "crates/snapshots-git" }
 
