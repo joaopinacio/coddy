@@ -128,6 +128,25 @@ At most 20 findings are kept. Every other finding is dropped and counted in `inv
 | `CODDY_REVIEW_MAX_ATTEMPTS` | `3` | Most agent attempts per review for a failure that can pass |
 | `CODDY_REVIEW_RETRY_BACKOFF_SECS` | `30` | Wait before the second attempt. It doubles for each later one, at most 10 minutes |
 | `CODDY_REVIEW_RECONCILE_INTERVAL_SECS` | `5` | Seconds between passes that finish reviews |
+| `CODDY_REVIEW_STUCK_AFTER_SECS` | `1800` | A review still `queued` after this long, with no queued or running review job, becomes `inconclusive` with `internal_error` |
+
+Compose passes these `CODDY_REVIEW_*` variables, `CODDY_POLL_INTERVAL_SECS`, `CODDY_WORKER_CONCURRENCY`, `CODDY_GIT_TIMEOUT_SECS`, `CODDY_SNAPSHOT_MAX_AGE_SECS`, `CODDY_SNAPSHOT_MAX_FILES` and `CODDY_SNAPSHOT_MAX_BYTES` from `.env` to the backend, with the defaults in the tables.
+
+## Read reviews
+
+Three read-only routes, all behind the bearer token. Errors are JSON problems such as `{"code":"review_not_found"}`. Dates are RFC 3339. Responses never carry snapshot paths, task ids, runner ids or raw agent output.
+
+```sh
+curl -H "Authorization: Bearer $CODDY_API_TOKEN" "localhost:3000/reviews?repository=OWNER/NAME&pull=1&limit=20"
+curl -H "Authorization: Bearer $CODDY_API_TOKEN" localhost:3000/reviews/1
+curl -H "Authorization: Bearer $CODDY_API_TOKEN" "localhost:3000/repositories/OWNER/NAME/pulls?limit=20"
+```
+
+`GET /reviews` lists reviews newest first as `{"items": [...], "next_before": 41}`. Pass `next_before` as `before` to get the next page. It is `null` on the last page. Filters: `repository` (`owner/name`, case-insensitive), `pull` (number), `before` (review id), `limit` (1 to 100, default 20). Each item has `id`, `repository`, `pull_number`, `base_sha`, `head_sha`, `status` (`queued`, `running`, `completed` or `inconclusive`), `inconclusive_reason` (`null` unless inconclusive), `shadow`, `created_at`, `completed_at` and `finding_count`. A bad filter answers 400 with `invalid_repository`, `invalid_pull`, `invalid_cursor`, `invalid_limit` or `invalid_query`.
+
+`GET /reviews/{id}` returns the item fields plus `merge_base`, `findings` (every round, each with `round`, `file`, `line`, `end_line`, `severity`, `title`, `explanation`, `evidence`, `suggestion`) and `rounds`. A round has `number`, `summary`, `started_at`, `concluded_at` and `executions` (`attempt`, `prompt_id`, `model`, `state`, `failure_reason`, `usage`, `cost_usd`, `duration_ms`, `turns`, `invalid_findings`, `started_at`, `finished_at`). An unknown id answers 404 `review_not_found`, a non-numeric id 400 `invalid_review_id`.
+
+`GET /repositories/{owner}/{name}/pulls` lists the stored pull requests of a monitored repository, newest number first, with `limit`, `before` (a pull request number) and `next_before` as above. Each item has `number`, `title`, `author`, `state`, `draft`, `base_ref`, `base_sha`, `head_ref`, `head_sha`, `last_seen_at` and `latest_review` (`{"id": 7, "status": "completed"}` for the review of the current head SHA, `null` when none). A repository that is not monitored answers 404 `repository_not_found`, an invalid name 400 `invalid_repository`.
 
 ## Runners and egress
 
@@ -243,4 +262,4 @@ The tests also need `git` and `sh` on the `PATH`.
 
 ## Status
 
-Early development. GitHub sign-in and repository selection work. The repository cache is tested against local remotes, not yet against github.com. Pull requests are polled and reviewed, tested against a mock of the GitHub API, not yet against github.com. Review snapshots are built and tested against local repositories. Runners, the runner API and the egress proxy work with a fake provider and are checked by `scripts/verify-isolation.sh`. The Claude Code provider is tested against a fake `claude` script and the real binary starts inside the runner, but no real review has run yet (it needs a credential). Reviews run end to end in shadow mode with the fake provider and are stored in Postgres. No route reads them yet.
+Early development. GitHub sign-in and repository selection work. The repository cache is tested against local remotes, not yet against github.com. Pull requests are polled and reviewed, tested against a mock of the GitHub API, not yet against github.com. Review snapshots are built and tested against local repositories. Runners, the runner API and the egress proxy work with a fake provider and are checked by `scripts/verify-isolation.sh`. The Claude Code provider is tested against a fake `claude` script and the real binary starts inside the runner, but no real review has run yet (it needs a credential). Reviews run end to end in shadow mode with the fake provider, are stored in Postgres and are read through `GET /reviews`.
