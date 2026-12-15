@@ -39,6 +39,8 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "axum",
+ "github-api",
+ "github-api-github",
  "github-auth",
  "github-auth-github",
  "github-auth-http",
@@ -652,6 +654,31 @@ dependencies = [
  "r-efi",
  "rand_core",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "github-api"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "time",
+ "tokio",
+]
+
+[[package]]
+name = "github-api-github"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "github-api",
+ "reqwest",
+ "serde_json",
+ "time",
+ "tokio",
+ "wiremock",
 ]
 
 [[package]]

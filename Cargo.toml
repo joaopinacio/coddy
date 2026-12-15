@@ -29,6 +29,8 @@ jobs = { path = "crates/jobs" }
 health = { path = "crates/health" }
 health-http = { path = "crates/health-http" }
 health-postgres = { path = "crates/health-postgres" }
+github-api = { path = "crates/github-api" }
+github-api-github = { path = "crates/github-api-github" }
 github-auth = { path = "crates/github-auth" }
 github-auth-github = { path = "crates/github-auth-github" }
 github-auth-http = { path = "crates/github-auth-http" }
