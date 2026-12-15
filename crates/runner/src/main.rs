@@ -1,4 +1,5 @@
 use anyhow::Context;
+use provider_claude::{ClaudeProvider, PromptRegistry};
 use provider_fake::FakeProvider;
 use runner::Runner;
 use runner::config::{Config, ProviderChoice};
@@ -30,6 +31,18 @@ async fn main() -> anyhow::Result<()> {
             Runner::new(
                 backend,
                 FakeProvider::new(behavior),
+                config.snapshot_dir,
+                config.poll_interval,
+                config.max_output_bytes,
+            )
+            .run(shutdown)
+            .await;
+        }
+        ProviderChoice::Claude(claude) => {
+            tracing::info!("using the claude provider");
+            Runner::new(
+                backend,
+                ClaudeProvider::new(claude, PromptRegistry::bundled()),
                 config.snapshot_dir,
                 config.poll_interval,
                 config.max_output_bytes,

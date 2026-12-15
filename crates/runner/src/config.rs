@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::Context;
+use provider_claude::ClaudeConfig;
 use provider_fake::Behavior;
 
 pub const DEFAULT_SNAPSHOT_DIR: &str = "/var/lib/coddy/snapshots";
@@ -34,9 +35,10 @@ impl fmt::Debug for RunnerToken {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum ProviderChoice {
     Fake(Behavior),
+    Claude(ClaudeConfig),
 }
 
 #[derive(Debug)]
@@ -89,7 +91,11 @@ impl Config {
                 };
                 ProviderChoice::Fake(behavior)
             }
-            Some(_) => anyhow::bail!("CODDY_RUNNER_PROVIDER must be fake"),
+            Some("claude") => ProviderChoice::Claude(
+                ClaudeConfig::from_source(&source)
+                    .context("CODDY_RUNNER_PROVIDER=claude is not usable")?,
+            ),
+            Some(_) => anyhow::bail!("CODDY_RUNNER_PROVIDER must be fake or claude"),
         };
         Ok(Self {
             backend_url,
@@ -145,7 +151,10 @@ mod tests {
             config.snapshot_dir,
             std::path::PathBuf::from("/var/lib/coddy/snapshots")
         );
-        assert_eq!(config.provider, ProviderChoice::Fake(Behavior::Ok));
+        assert!(matches!(
+            config.provider,
+            ProviderChoice::Fake(Behavior::Ok)
+        ));
         assert_eq!(config.max_output_bytes, 1024 * 1024);
     }
 
@@ -171,6 +180,7 @@ mod tests {
             ("CODDY_RUNNER_POLL_INTERVAL_SECS", "0"),
             ("CODDY_RUNNER_MAX_OUTPUT_BYTES", "lots"),
             ("CODDY_RUNNER_PROVIDER", "claude"),
+            ("CODDY_RUNNER_PROVIDER", "gpt"),
             ("CODDY_FAKE_BEHAVIOR", "explode"),
         ] {
             let mut values = values();
@@ -180,6 +190,114 @@ mod tests {
 
             assert!(error.to_string().contains(key), "{key}={value}: {error}");
         }
+    }
+
+    const OAUTH: &str = "sk-ant-oat01-TESTONLYtestonlyTESTONLY0123456789abcdefghij";
+
+    fn claude_values() -> HashMap<&'static str, String> {
+        let mut values = values();
+        values.insert("CODDY_RUNNER_PROVIDER", "claude".to_owned());
+        values
+    }
+
+    #[test]
+    fn the_claude_provider_starts_with_an_oauth_token_or_an_api_key() {
+        for (key, value) in [
+            ("CLAUDE_CODE_OAUTH_TOKEN", OAUTH),
+            (
+                "ANTHROPIC_API_KEY",
+                "sk-ant-api03-TESTONLYtestonly0123456789",
+            ),
+        ] {
+            let mut values = claude_values();
+            values.insert(key, value.to_owned());
+
+            let config = load(&values).unwrap();
+
+            assert!(
+                matches!(config.provider, ProviderChoice::Claude(_)),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_claude_provider_without_a_credential_fails_fast_and_names_what_to_set() {
+        let error = load(&claude_values()).expect_err("startup should fail");
+
+        let text = format!("{error:#}");
+        assert!(text.contains("CODDY_RUNNER_PROVIDER=claude"), "{text}");
+        assert!(text.contains("CLAUDE_CODE_OAUTH_TOKEN"), "{text}");
+        assert!(text.contains("ANTHROPIC_API_KEY"), "{text}");
+    }
+
+    #[test]
+    fn the_claude_provider_with_both_credentials_fails_without_printing_either() {
+        let mut values = claude_values();
+        values.insert("CLAUDE_CODE_OAUTH_TOKEN", OAUTH.to_owned());
+        values.insert(
+            "ANTHROPIC_API_KEY",
+            "sk-ant-api03-OTHERSECRETvalue".to_owned(),
+        );
+
+        let error = load(&values).expect_err("startup should fail");
+
+        let text = format!("{error:#}");
+        assert!(text.contains("only one"), "{text}");
+        assert!(
+            !text.contains(OAUTH) && !text.contains("OTHERSECRET"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_claude_settings_and_proxy_come_from_the_runner_environment() {
+        let mut values = claude_values();
+        values.insert("CLAUDE_CODE_OAUTH_TOKEN", OAUTH.to_owned());
+        values.insert("CODDY_CLAUDE_MAX_TURNS", "9".to_owned());
+        values.insert("HTTPS_PROXY", "http://egress-proxy:3128".to_owned());
+
+        let config = load(&values).unwrap();
+
+        let ProviderChoice::Claude(claude) = config.provider else {
+            panic!("expected the claude provider");
+        };
+        let debug = format!("{claude:?}");
+        assert!(debug.contains("max_turns: 9"), "{debug}");
+        assert!(debug.contains("egress-proxy:3128"), "{debug}");
+    }
+
+    #[test]
+    fn a_bad_claude_setting_stops_startup_with_its_key() {
+        let mut values = claude_values();
+        values.insert("CLAUDE_CODE_OAUTH_TOKEN", OAUTH.to_owned());
+        values.insert("CODDY_CLAUDE_MAX_TURNS", "0".to_owned());
+
+        let error = load(&values).expect_err("startup should fail");
+
+        assert!(format!("{error:#}").contains("CODDY_CLAUDE_MAX_TURNS"));
+    }
+
+    #[test]
+    fn the_fake_provider_ignores_credentials_in_the_environment() {
+        let mut values = values();
+        values.insert("CLAUDE_CODE_OAUTH_TOKEN", OAUTH.to_owned());
+        values.insert("ANTHROPIC_API_KEY", "both-set-on-purpose".to_owned());
+
+        let config = load(&values).unwrap();
+
+        assert!(matches!(config.provider, ProviderChoice::Fake(_)));
+        assert!(!format!("{config:?}").contains(OAUTH));
+    }
+
+    #[test]
+    fn the_credential_never_shows_in_the_debug_output_of_the_config() {
+        let mut values = claude_values();
+        values.insert("CLAUDE_CODE_OAUTH_TOKEN", OAUTH.to_owned());
+
+        let config = load(&values).unwrap();
+
+        assert!(!format!("{config:?}").contains(OAUTH));
     }
 
     #[test]

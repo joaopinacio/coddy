@@ -19,6 +19,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 provider.workspace = true
+provider-claude.workspace = true
 provider-fake.workspace = true
 reqwest.workspace = true
 runner-protocol.workspace = true

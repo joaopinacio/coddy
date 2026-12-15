@@ -1875,6 +1875,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "provider",
+ "provider-claude",
  "provider-fake",
  "reqwest",
  "runner-protocol",
