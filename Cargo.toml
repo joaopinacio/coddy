@@ -31,6 +31,7 @@ agent-tasks = { path = "crates/agent-tasks" }
 agent-tasks-http = { path = "crates/agent-tasks-http" }
 agent-tasks-postgres = { path = "crates/agent-tasks-postgres" }
 provider = { path = "crates/provider" }
+provider-claude = { path = "crates/provider-claude" }
 provider-fake = { path = "crates/provider-fake" }
 runner = { path = "crates/runner" }
 runner-protocol = { path = "crates/runner-protocol" }

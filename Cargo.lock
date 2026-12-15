@@ -1552,6 +1552,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "provider-claude"
+version = "0.0.0"
+dependencies = [
+ "provider",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "provider-fake"
 version = "0.0.0"
 dependencies = [
