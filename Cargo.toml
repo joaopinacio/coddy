@@ -25,6 +25,7 @@ tracing = "0.1.44"
 wiremock = "0.6.5"
 tracing-subscriber = { version = "0.3.23", features = ["ansi", "env-filter", "fmt"] }
 
+repo-cache = { path = "crates/repo-cache" }
 repositories = { path = "crates/repositories" }
 repositories-github = { path = "crates/repositories-github" }
 repositories-http = { path = "crates/repositories-http" }
