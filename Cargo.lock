@@ -39,14 +39,20 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "axum",
+ "github-auth",
+ "github-auth-github",
+ "github-auth-http",
+ "github-auth-postgres",
  "health",
  "health-http",
  "health-postgres",
  "platform",
  "serde_json",
  "sqlx",
+ "time",
  "tokio",
  "tower",
+ "wiremock",
 ]
 
 [[package]]
@@ -656,6 +662,7 @@ dependencies = [
  "thiserror",
  "time",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -670,6 +677,22 @@ dependencies = [
  "time",
  "tokio",
  "wiremock",
+]
+
+[[package]]
+name = "github-auth-http"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "github-auth",
+ "platform",
+ "serde",
+ "serde_json",
+ "time",
+ "tokio",
+ "tower",
+ "tracing",
 ]
 
 [[package]]
@@ -1343,7 +1366,10 @@ dependencies = [
  "anyhow",
  "axum",
  "chacha20poly1305",
+ "serde",
  "sqlx",
+ "tokio",
+ "tower",
  "tower-http 0.7.1",
  "tracing-subscriber",
 ]

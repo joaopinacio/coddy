@@ -11,14 +11,19 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true
+github-auth.workspace = true
+github-auth-github.workspace = true
+github-auth-http.workspace = true
+github-auth-postgres.workspace = true
 health.workspace = true
 health-http.workspace = true
 health-postgres.workspace = true
 platform.workspace = true
-sqlx.workspace = true
-tokio = { workspace = true, features = ["net", "signal"] }
+sqlx = { workspace = true, features = ["macros", "migrate"] }
+time.workspace = true
+tokio = { workspace = true, features = ["net", "signal", "time"] }
 
 [dev-dependencies]
 serde_json.workspace = true
-sqlx = { workspace = true, features = ["macros", "migrate"] }
 tower = { workspace = true, features = ["util"] }
+wiremock.workspace = true

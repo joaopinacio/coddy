@@ -8,6 +8,7 @@ use crate::domain::{
 use crate::ports::{AuthStateStore, Clock, GithubOAuth};
 
 const REFRESH_MARGIN: Duration = Duration::minutes(5);
+const IDLE_WAIT: Duration = Duration::seconds(5);
 const SLOW_DOWN_STEP: Duration = Duration::seconds(5);
 
 pub struct GithubAuthService<O, S, C> {
@@ -94,6 +95,17 @@ impl<O: GithubOAuth, S: AuthStateStore, C: Clock> GithubAuthService<O, S, C> {
             PollOutcome::Expired => {
                 self.store.save(&AuthState::Disconnected).await?;
                 Ok(LoginProgress::Expired)
+            }
+        }
+    }
+
+    pub async fn advance_login(&self) -> Duration {
+        match self.poll_login().await {
+            Ok(LoginProgress::Pending { next_poll_in }) => next_poll_in,
+            Ok(_) | Err(AuthError::LoginNotPending) => IDLE_WAIT,
+            Err(error) => {
+                tracing::warn!(?error, "github login poll failed");
+                IDLE_WAIT
             }
         }
     }

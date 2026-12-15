@@ -60,7 +60,7 @@ pub fn pending(expires_in: Duration) -> PendingLogin {
 
 #[derive(Default)]
 struct OAuthScript {
-    polls: VecDeque<PollOutcome>,
+    polls: VecDeque<Result<PollOutcome, AuthError>>,
     refreshes: VecDeque<Result<TokenGrant, RefreshError>>,
 }
 
@@ -80,7 +80,16 @@ impl FakeOAuth {
             .lock()
             .expect("script lock")
             .polls
-            .push_back(outcome);
+            .push_back(Ok(outcome));
+        self
+    }
+
+    pub fn with_poll_error(self, error: AuthError) -> Self {
+        self.script
+            .lock()
+            .expect("script lock")
+            .polls
+            .push_back(Err(error));
         self
     }
 
@@ -105,7 +114,7 @@ impl GithubOAuth for FakeOAuth {
 
     async fn poll_device_code(&self, _device_code: &DeviceCode) -> Result<PollOutcome, AuthError> {
         let next = self.script.lock().expect("script lock").polls.pop_front();
-        Ok(next.unwrap_or(PollOutcome::Pending))
+        next.unwrap_or(Ok(PollOutcome::Pending))
     }
 
     async fn refresh(&self, _refresh_token: &RefreshToken) -> Result<TokenGrant, RefreshError> {

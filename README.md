@@ -11,9 +11,17 @@ Rust, axum, sqlx, PostgreSQL, Docker Compose.
 ## Run
 
 ```sh
+cp .env.example .env
+```
+
+Set `CODDY_API_TOKEN` and `CODDY_SECRET_KEY` in `.env`. Generate each with `openssl rand -hex 32`. Then:
+
+```sh
 docker compose up --build
 curl localhost:3000/health
 ```
+
+Every route except `/health` needs `Authorization: Bearer <CODDY_API_TOKEN>`.
 
 ## Develop
 

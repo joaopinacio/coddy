@@ -10,7 +10,7 @@ services:
     volumes:
       - db-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U coddy"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U coddy -d coddy"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -24,6 +24,8 @@ services:
       DATABASE_URL: postgres://coddy:coddy@db:5432/coddy
       ADDRESS: 0.0.0.0:3000
       LOG_FILTER: info
+      CODDY_API_TOKEN: ${CODDY_API_TOKEN:?set CODDY_API_TOKEN in .env}
+      CODDY_SECRET_KEY: ${CODDY_SECRET_KEY:?set CODDY_SECRET_KEY in .env}
     ports:
       - "127.0.0.1:3000:3000"
     volumes:

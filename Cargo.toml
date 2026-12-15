@@ -29,6 +29,9 @@ health = { path = "crates/health" }
 health-http = { path = "crates/health-http" }
 health-postgres = { path = "crates/health-postgres" }
 github-auth = { path = "crates/github-auth" }
+github-auth-github = { path = "crates/github-auth-github" }
+github-auth-http = { path = "crates/github-auth-http" }
+github-auth-postgres = { path = "crates/github-auth-postgres" }
 platform = { path = "crates/platform" }
 
 [workspace.lints.rust]

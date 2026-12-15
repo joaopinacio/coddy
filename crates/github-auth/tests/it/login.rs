@@ -144,3 +144,52 @@ async fn disconnect_forgets_the_session() {
 
     assert_eq!(h.service.status().await.unwrap(), Status::Disconnected);
 }
+
+#[tokio::test]
+async fn advancing_without_a_pending_login_waits_before_looking_again() {
+    let h = harness(FakeOAuth::new(), AuthState::Disconnected);
+
+    let wait = h.service.advance_login().await;
+
+    assert_eq!(wait, Duration::seconds(5));
+}
+
+#[tokio::test]
+async fn advancing_a_pending_login_waits_the_polling_interval() {
+    let h = harness(
+        FakeOAuth::new().with_poll(PollOutcome::SlowDown),
+        AuthState::Pending(pending(Duration::minutes(15))),
+    );
+
+    let wait = h.service.advance_login().await;
+
+    assert_eq!(wait, Duration::seconds(10));
+}
+
+#[tokio::test]
+async fn advancing_connects_the_account_once_authorized() {
+    let h = harness(
+        FakeOAuth::new().with_poll(PollOutcome::Authorized(grant("access-1", "refresh-1"))),
+        AuthState::Pending(pending(Duration::minutes(15))),
+    );
+
+    h.service.advance_login().await;
+
+    assert_eq!(
+        h.service.status().await.unwrap(),
+        Status::Connected { login: login() }
+    );
+}
+
+#[tokio::test]
+async fn advancing_keeps_the_login_pending_when_github_fails() {
+    let h = harness(
+        FakeOAuth::new().with_poll_error(AuthError::Unavailable(anyhow::anyhow!("timeout"))),
+        AuthState::Pending(pending(Duration::minutes(15))),
+    );
+
+    let wait = h.service.advance_login().await;
+
+    assert_eq!(wait, Duration::seconds(5));
+    assert!(matches!(h.store.state(), AuthState::Pending(_)));
+}
