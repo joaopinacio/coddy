@@ -11,6 +11,8 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true
+github-api.workspace = true
+github-api-github.workspace = true
 github-auth.workspace = true
 github-auth-github.workspace = true
 github-auth-http.workspace = true
