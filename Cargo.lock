@@ -1481,6 +1481,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "pull-requests"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "serde_json",
+ "thiserror",
+ "time",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "pull-requests-github"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "github-api",
+ "pull-requests",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "time",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "pull-requests-postgres"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "pull-requests",
+ "sqlx",
+ "time",
+ "tokio",
+]
+
+[[package]]
 name = "quinn"
 version = "0.11.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"

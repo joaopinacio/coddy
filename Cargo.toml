@@ -44,6 +44,9 @@ github-auth-github = { path = "crates/github-auth-github" }
 github-auth-http = { path = "crates/github-auth-http" }
 github-auth-postgres = { path = "crates/github-auth-postgres" }
 platform = { path = "crates/platform" }
+pull-requests = { path = "crates/pull-requests" }
+pull-requests-github = { path = "crates/pull-requests-github" }
+pull-requests-postgres = { path = "crates/pull-requests-postgres" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
