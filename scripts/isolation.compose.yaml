@@ -1,0 +1,27 @@
+services:
+  fake-provider:
+    image: busybox:1.37
+    command: ["httpd", "-f", "-p", "443", "-h", "/tmp"]
+    networks:
+      egress_net:
+        aliases:
+          - api.anthropic.com
+
+  fake-private-provider:
+    image: busybox:1.37
+    command: ["httpd", "-f", "-p", "443", "-h", "/tmp"]
+    networks:
+      private_net:
+        aliases:
+          - platform.claude.com
+
+  egress-proxy:
+    networks:
+      - private_net
+
+networks:
+  egress_net:
+    ipam:
+      config:
+        - subnet: 203.0.113.0/24
+  private_net: {}
