@@ -4,7 +4,7 @@ use std::process::{ExitStatus, Stdio};
 
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 use crate::{Limits, Output, ProviderError};
@@ -19,6 +19,7 @@ pub struct ProcessSpec {
     pub args: Vec<OsString>,
     pub env: Vec<(String, String)>,
     pub cwd: Option<PathBuf>,
+    pub stdin: Option<Vec<u8>>,
 }
 
 impl ProcessSpec {
@@ -28,6 +29,7 @@ impl ProcessSpec {
             args: Vec::new(),
             env: Vec::new(),
             cwd: None,
+            stdin: None,
         }
     }
 
@@ -40,6 +42,12 @@ impl ProcessSpec {
     #[must_use]
     pub fn env(mut self, key: &str, value: &str) -> Self {
         self.env.push((key.to_owned(), value.to_owned()));
+        self
+    }
+
+    #[must_use]
+    pub fn stdin(mut self, bytes: Vec<u8>) -> Self {
+        self.stdin = Some(bytes);
         self
     }
 
@@ -128,7 +136,11 @@ pub async fn run(spec: ProcessSpec, limits: &Limits) -> Result<Output, ProviderE
         .env_clear()
         .env("PATH", SAFE_PATH)
         .args(&spec.args)
-        .stdin(Stdio::null())
+        .stdin(if spec.stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0)
@@ -153,17 +165,25 @@ pub async fn run(spec: ProcessSpec, limits: &Limits) -> Result<Output, ProviderE
             "provider pipes are missing".to_owned(),
         ));
     };
+    let stdin = child.stdin.take();
+    let feed = async {
+        if let (Some(mut pipe), Some(bytes)) = (stdin, spec.stdin.as_deref()) {
+            let _ = pipe.write_all(bytes).await;
+        }
+    };
     let running = async {
         let wait = async {
             let status = child.wait().await;
             guard.kill();
             status
         };
-        tokio::join!(
+        let (status, stdout, stderr, ()) = tokio::join!(
             wait,
             read_capped(stdout, limits.max_output_bytes, Some(&guard)),
             read_capped(stderr, STDERR_KEEP_BYTES, None),
-        )
+            feed,
+        );
+        (status, stdout, stderr)
     };
     let Ok((status, stdout, stderr)) = tokio::time::timeout(limits.timeout, running).await else {
         guard.kill();

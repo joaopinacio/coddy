@@ -157,3 +157,37 @@ async fn output_that_is_not_utf8_is_a_provider_failure() {
 
     assert!(matches!(output, Err(ProviderError::Failed(_))));
 }
+
+#[tokio::test]
+async fn stdin_bytes_reach_the_child() {
+    let spec = shell("cat").stdin(b"prompt text".to_vec());
+
+    let output = run(spec, &limits(5000, 1024)).await;
+
+    assert_eq!(output, Ok(Output("prompt text".to_owned())));
+}
+
+#[tokio::test]
+async fn a_large_stdin_does_not_deadlock_against_the_output_pipe() {
+    let spec = shell("cat | wc -c | tr -d ' '").stdin(vec![b'x'; 4 * 1024 * 1024]);
+
+    let output = run(spec, &limits(20_000, 1024)).await;
+
+    assert_eq!(output, Ok(Output("4194304\n".to_owned())));
+}
+
+#[tokio::test]
+async fn a_child_that_never_reads_stdin_still_succeeds() {
+    let spec = shell("printf done").stdin(vec![b'x'; 4 * 1024 * 1024]);
+
+    let output = run(spec, &limits(5000, 1024)).await;
+
+    assert_eq!(output, Ok(Output("done".to_owned())));
+}
+
+#[tokio::test]
+async fn without_stdin_the_child_sees_end_of_file() {
+    let output = run(shell("cat; printf end"), &limits(5000, 1024)).await;
+
+    assert_eq!(output, Ok(Output("end".to_owned())));
+}
