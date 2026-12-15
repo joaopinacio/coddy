@@ -18,11 +18,11 @@ pub(crate) mod convert {
     use reviews::domain::Owner;
     use reviews::domain::{
         AgentExecution, AgentFailure, Branch, ExecutionId, ExecutionState, Finding,
-        InconclusiveReason, PullNumber, RepoName, RepositoryRef, Review, ReviewError, ReviewId,
-        ReviewRound, ReviewStatus, ReviewSummary, RoundId, Severity, Sha, SnapshotSpec, TaskRef,
-        Usage,
+        InconclusiveReason, PullNumber, RepoName, RepositoryId, RepositoryRef, Review, ReviewError,
+        ReviewId, ReviewRound, ReviewStatus, ReviewSummary, RoundId, Severity, Sha, SnapshotSpec,
+        TaskRef, Usage,
     };
-    use reviews::ports::{DueRetry, RunningExecution, SnapshotCleanup};
+    use reviews::ports::{DueRetry, RunningExecution, SnapshotCleanup, StuckReview};
     use sqlx::Row;
     use sqlx::postgres::PgRow;
     use time::OffsetDateTime;
@@ -115,6 +115,15 @@ pub(crate) mod convert {
             attempt: small(row, "attempt")?,
             task: TaskRef(get(row, "task_id")?),
             snapshot_path: get(row, "snapshot_path")?,
+        })
+    }
+
+    pub(crate) fn stuck(row: &PgRow) -> Result<StuckReview, ReviewError> {
+        Ok(StuckReview {
+            review: ReviewId(get(row, "id")?),
+            repository: RepositoryId(get(row, "repository_id")?),
+            number: PullNumber::new(get(row, "pull_number")?).map_err(|_| stored("pull number"))?,
+            head: sha(row, "head_sha")?,
         })
     }
 

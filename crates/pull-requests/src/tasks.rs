@@ -1,7 +1,7 @@
 use anyhow::Context;
 use serde_json::{Value, json};
 
-use crate::domain::{Branch, PullNumber, PullRequest, RepositoryRef};
+use crate::domain::{Branch, PullNumber, PullRequest, RepositoryId, RepositoryRef, Sha};
 
 pub const POLL_JOB_KIND: &str = "pull_request.poll";
 pub const REVIEW_JOB_KIND: &str = "pull_request.review";
@@ -56,6 +56,10 @@ impl PollTask {
     }
 }
 
+pub fn review_dedup_key(repository: RepositoryId, number: PullNumber, head: &Sha) -> String {
+    format!("review:{}:{}:{head}", repository.0, number.get())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewTask {
     pub repository: RepositoryRef,
@@ -75,12 +79,7 @@ impl ReviewTask {
     }
 
     pub fn dedup_key(&self) -> String {
-        format!(
-            "review:{}:{}:{}",
-            self.repository.id.0,
-            self.number.get(),
-            self.head.sha
-        )
+        review_dedup_key(self.repository.id, self.number, &self.head.sha)
     }
 
     pub fn payload(&self) -> Value {

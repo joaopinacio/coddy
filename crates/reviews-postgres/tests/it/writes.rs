@@ -363,3 +363,43 @@ async fn an_inconclusive_round_is_also_listed_for_snapshot_removal(pool: PgPool)
 
     assert_eq!(listed.len(), 1);
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn only_old_queued_reviews_are_reported_as_stuck_oldest_first(pool: PgPool) {
+    let store = store(&pool);
+    let old_late = store
+        .open(&request(2, 'a'), t0() + Duration::minutes(2))
+        .await
+        .unwrap()
+        .review
+        .id;
+    let old = store.open(&request(1, 'a'), t0()).await.unwrap().review.id;
+    store
+        .open(&request(3, 'a'), t0() + Duration::minutes(30))
+        .await
+        .unwrap();
+    let concluded = store.open(&request(4, 'a'), t0()).await.unwrap().review.id;
+    store
+        .conclude(concluded, InconclusiveReason::Internal, t0())
+        .await
+        .unwrap();
+    started(&store, &request(5, 'a')).await;
+
+    let stuck = store
+        .stuck_queued(t0() + Duration::minutes(10), 10)
+        .await
+        .unwrap();
+
+    let found: Vec<_> = stuck
+        .iter()
+        .map(|row| {
+            (
+                row.review,
+                row.number.get(),
+                row.repository.0,
+                row.head.as_str().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(found, [(old, 1, 7, sha('a')), (old_late, 2, 7, sha('a'))]);
+}

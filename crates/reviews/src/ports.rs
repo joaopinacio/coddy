@@ -4,9 +4,9 @@ use std::future::Future;
 use time::OffsetDateTime;
 
 use crate::domain::{
-    AgentFailure, ExecutionId, Finding, InconclusiveReason, Opened, RepositoryRef, ReviewDetail,
-    ReviewError, ReviewId, ReviewQuery, ReviewRequest, ReviewSummary, RoundId, Sha, SnapshotSpec,
-    TaskRef, Usage,
+    AgentFailure, ExecutionId, Finding, InconclusiveReason, Opened, PullNumber, RepositoryId,
+    RepositoryRef, ReviewDetail, ReviewError, ReviewId, ReviewQuery, ReviewRequest, ReviewSummary,
+    RoundId, Sha, SnapshotSpec, TaskRef, Usage,
 };
 use crate::validate::{FinderOutput, Material};
 
@@ -59,6 +59,14 @@ pub struct DueRetry {
 pub struct SnapshotCleanup {
     pub round: RoundId,
     pub spec: SnapshotSpec,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StuckReview {
+    pub review: ReviewId,
+    pub repository: RepositoryId,
+    pub number: PullNumber,
+    pub head: Sha,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -151,6 +159,19 @@ pub trait ReviewWriter: Send + Sync + 'static {
         &self,
         round: RoundId,
     ) -> impl Future<Output = Result<(), ReviewError>> + Send;
+
+    fn stuck_queued(
+        &self,
+        created_before: OffsetDateTime,
+        limit: u32,
+    ) -> impl Future<Output = Result<Vec<StuckReview>, ReviewError>> + Send;
+}
+
+pub trait ReviewJobs: Send + Sync + 'static {
+    fn is_live(
+        &self,
+        review: &StuckReview,
+    ) -> impl Future<Output = Result<bool, ReviewError>> + Send;
 }
 
 #[derive(Debug, thiserror::Error)]

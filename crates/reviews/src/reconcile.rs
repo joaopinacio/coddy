@@ -1,8 +1,8 @@
 use crate::domain::{AgentFailure, InconclusiveReason, ReviewError};
 use crate::ports::{
     AgentError, AgentJob, AgentReport, AgentTasks, Clock, Completion, DueRetry, FailedExecution,
-    NewExecution, OutputParser, ReviewWriter, RunningExecution, SnapshotCleanup, SnapshotReader,
-    SnapshotWorkspace, TaskStatus, Verdict,
+    NewExecution, OutputParser, ReviewJobs, ReviewWriter, RunningExecution, SnapshotCleanup,
+    SnapshotReader, SnapshotWorkspace, TaskStatus, Verdict,
 };
 use crate::settings::ReviewSettings;
 use crate::validate::validate;
@@ -13,43 +13,60 @@ pub struct TickReport {
     pub failed: u32,
     pub retries_started: u32,
     pub snapshots_removed: u32,
+    pub stuck_concluded: u32,
     pub errors: u32,
 }
 
-pub struct ReviewReconciler<W, A, R, P, S, K> {
+pub struct Collaborators<W, A, R, P, S, J> {
+    pub writer: W,
+    pub agents: A,
+    pub reader: R,
+    pub parser: P,
+    pub snapshots: S,
+    pub jobs: J,
+}
+
+pub struct ReviewReconciler<W, A, R, P, S, J, K> {
     writer: W,
     agents: A,
     reader: R,
     parser: P,
     snapshots: S,
+    jobs: J,
     clock: K,
     settings: ReviewSettings,
 }
 
-impl<W, A, R, P, S, K> ReviewReconciler<W, A, R, P, S, K>
+impl<W, A, R, P, S, J, K> ReviewReconciler<W, A, R, P, S, J, K>
 where
     W: ReviewWriter,
     A: AgentTasks,
     R: SnapshotReader,
     P: OutputParser,
     S: SnapshotWorkspace,
+    J: ReviewJobs,
     K: Clock,
 {
     pub fn new(
-        writer: W,
-        agents: A,
-        reader: R,
-        parser: P,
-        snapshots: S,
+        collaborators: Collaborators<W, A, R, P, S, J>,
         clock: K,
         settings: ReviewSettings,
     ) -> Self {
+        let Collaborators {
+            writer,
+            agents,
+            reader,
+            parser,
+            snapshots,
+            jobs,
+        } = collaborators;
         Self {
             writer,
             agents,
             reader,
             parser,
             snapshots,
+            jobs,
             clock,
             settings,
         }
@@ -60,6 +77,7 @@ where
         self.settle_running(&mut report).await;
         self.start_due_retries(&mut report).await;
         self.remove_snapshots(&mut report).await;
+        self.conclude_stuck(&mut report).await;
         report
     }
 
@@ -237,6 +255,40 @@ where
         self.writer
             .start_attempt(retry.round, &execution, now)
             .await
+    }
+
+    async fn conclude_stuck(&self, report: &mut TickReport) {
+        let now = self.clock.now();
+        let stuck = match self
+            .writer
+            .stuck_queued(now - self.settings.stuck_after, self.settings.batch)
+            .await
+        {
+            Ok(stuck) => stuck,
+            Err(error) => return log_error(report, "listing stuck reviews", &error),
+        };
+        for review in stuck {
+            match self.jobs.is_live(&review).await {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(error) => {
+                    log_error(report, "checking the review job", &error);
+                    continue;
+                }
+            }
+            match self
+                .writer
+                .conclude(review.review, InconclusiveReason::Internal, now)
+                .await
+            {
+                Ok(()) => {
+                    tracing::warn!(review = review.review.0, "a stuck review was concluded");
+                    report.stuck_concluded += 1;
+                }
+                Err(ReviewError::Stale) => {}
+                Err(error) => log_error(report, "concluding a stuck review", &error),
+            }
+        }
     }
 
     async fn remove_snapshots(&self, report: &mut TickReport) {

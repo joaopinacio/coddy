@@ -9,10 +9,10 @@ use reviews::domain::{
 use reviews::ports::{
     AgentError, AgentJob, AgentReport, AgentTasks, CacheFailure, Clock, CommitCache, Completion,
     DueRetry, FailedExecution, MaterialError, NewExecution, OutputError, OutputParser,
-    PreparedSnapshot, ReviewWriter, RunningExecution, SnapshotCleanup, SnapshotFailure,
-    SnapshotReader, SnapshotWorkspace, StartRound, TaskStatus, Verdict,
+    PreparedSnapshot, ReviewJobs, ReviewWriter, RunningExecution, SnapshotCleanup, SnapshotFailure,
+    SnapshotReader, SnapshotWorkspace, StartRound, StuckReview, TaskStatus, Verdict,
 };
-use reviews::reconcile::ReviewReconciler;
+use reviews::reconcile::{Collaborators, ReviewReconciler};
 use reviews::settings::ReviewSettings;
 use reviews::start::ReviewStarter;
 use reviews::validate::{ChangedPath, FinderOutput, Material, RawFinding};
@@ -71,6 +71,7 @@ pub struct ReviewRow {
     pub request: ReviewRequest,
     pub status: ReviewStatus,
     pub merge_base: Option<Sha>,
+    pub created_at: OffsetDateTime,
     pub completed_at: Option<OffsetDateTime>,
 }
 
@@ -142,7 +143,7 @@ impl ReviewWriter for MemoryStore {
     async fn open(
         &self,
         request: &ReviewRequest,
-        _now: OffsetDateTime,
+        now: OffsetDateTime,
     ) -> Result<Opened, ReviewError> {
         let mut rows = self.rows();
         let existing = rows.reviews.iter().find(|row| {
@@ -158,6 +159,7 @@ impl ReviewWriter for MemoryStore {
                     request: request.clone(),
                     status: ReviewStatus::Queued,
                     merge_base: None,
+                    created_at: now,
                     completed_at: None,
                 };
                 rows.reviews.push(row.clone());
@@ -174,7 +176,7 @@ impl ReviewWriter for MemoryStore {
                 merge_base: row.merge_base.clone(),
                 status: row.status,
                 shadow: true,
-                created_at: OffsetDateTime::UNIX_EPOCH,
+                created_at: row.created_at,
                 completed_at: row.completed_at,
             },
             created,
@@ -409,6 +411,47 @@ impl ReviewWriter for MemoryStore {
             .unwrap()
             .snapshot_removed = true;
         Ok(())
+    }
+
+    async fn stuck_queued(
+        &self,
+        created_before: OffsetDateTime,
+        limit: u32,
+    ) -> Result<Vec<StuckReview>, ReviewError> {
+        Ok(self
+            .rows()
+            .reviews
+            .iter()
+            .filter(|row| row.status == ReviewStatus::Queued && row.created_at < created_before)
+            .take(limit as usize)
+            .map(|row| StuckReview {
+                review: row.id,
+                repository: row.request.repository.id,
+                number: row.request.number,
+                head: row.request.head.sha.clone(),
+            })
+            .collect())
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct FakeJobs {
+    pub live: Arc<Mutex<HashSet<ReviewId>>>,
+    pub down: Arc<Mutex<bool>>,
+}
+
+impl FakeJobs {
+    pub fn keep_alive(&self, review: ReviewId) {
+        guard(&self.live).insert(review);
+    }
+}
+
+impl ReviewJobs for FakeJobs {
+    async fn is_live(&self, review: &StuckReview) -> Result<bool, ReviewError> {
+        if *guard(&self.down) {
+            return Err(ReviewError::Unexpected(anyhow::anyhow!("jobs unreachable")));
+        }
+        Ok(guard(&self.live).contains(&review.review))
     }
 }
 
@@ -685,8 +728,15 @@ impl OutputParser for FakeParser {
 }
 
 pub type Starter = ReviewStarter<MemoryStore, FakeCache, FakeSnapshots, FakeAgents, TestClock>;
-pub type Reconciler =
-    ReviewReconciler<MemoryStore, FakeAgents, FakeReader, FakeParser, FakeSnapshots, TestClock>;
+pub type Reconciler = ReviewReconciler<
+    MemoryStore,
+    FakeAgents,
+    FakeReader,
+    FakeParser,
+    FakeSnapshots,
+    FakeJobs,
+    TestClock,
+>;
 
 pub struct World {
     pub store: MemoryStore,
@@ -694,6 +744,7 @@ pub struct World {
     pub snapshots: FakeSnapshots,
     pub agents: FakeAgents,
     pub reader: FakeReader,
+    pub jobs: FakeJobs,
     pub clock: TestClock,
     pub settings: ReviewSettings,
 }
@@ -710,6 +761,7 @@ impl World {
             snapshots,
             agents: FakeAgents::default(),
             reader: FakeReader::fixture(),
+            jobs: FakeJobs::default(),
             clock: TestClock::new(),
             settings: ReviewSettings::new(PROMPT),
         }
@@ -728,11 +780,14 @@ impl World {
 
     pub fn reconciler(&self, findings: Vec<RawFinding>) -> Reconciler {
         ReviewReconciler::new(
-            self.store.clone(),
-            self.agents.clone(),
-            self.reader.clone(),
-            FakeParser::with(findings),
-            self.snapshots.clone(),
+            Collaborators {
+                writer: self.store.clone(),
+                agents: self.agents.clone(),
+                reader: self.reader.clone(),
+                parser: FakeParser::with(findings),
+                snapshots: self.snapshots.clone(),
+                jobs: self.jobs.clone(),
+            },
             self.clock.clone(),
             self.settings.clone(),
         )

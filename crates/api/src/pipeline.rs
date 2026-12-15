@@ -7,16 +7,23 @@ use agent_tasks::domain::{
 };
 use agent_tasks::ports::TaskError;
 use jobs::domain::ClaimedJob;
+use jobs::domain::{DedupKey as JobDedupKey, JobKind, JobState};
 use jobs::handler::{BoxFuture, HandlerError, JobHandler};
-use pull_requests::tasks::ReviewTask;
+use jobs::ports::JobQueue;
+use pull_requests::domain::{
+    PullNumber as PullRequestNumber, RepositoryId as PullRepositoryId, Sha as PullSha,
+};
+use pull_requests::tasks::{REVIEW_JOB_KIND, ReviewTask, review_dedup_key};
 use repo_cache::domain::{CacheError, CommitSha as CacheSha, RepoKey};
 use repo_cache::ports::RepoCache;
 use reviews::domain::{
-    AgentFailure, Branch, PullNumber, RepositoryRef, ReviewRequest, SnapshotSpec, TaskRef,
+    AgentFailure, Branch, PullNumber, RepositoryRef, ReviewError, ReviewRequest, SnapshotSpec,
+    TaskRef,
 };
 use reviews::ports::{
     AgentError, AgentJob, AgentTasks, CacheFailure, Clock, CommitCache, PreparedSnapshot,
-    ReviewWriter, SnapshotFailure, SnapshotReader, SnapshotWorkspace, TaskStatus,
+    ReviewJobs, ReviewWriter, SnapshotFailure, SnapshotReader, SnapshotWorkspace, StuckReview,
+    TaskStatus,
 };
 use reviews::reconcile::ReviewReconciler;
 use reviews::start::{ReviewStarter, Started};
@@ -199,6 +206,41 @@ impl AgentTasks for ReviewTasks {
     }
 }
 
+pub struct ReviewJobLiveness<Q>(Arc<Q>);
+
+impl<Q> ReviewJobLiveness<Q> {
+    pub fn new(queue: Arc<Q>) -> Self {
+        Self(queue)
+    }
+}
+
+impl<Q: JobQueue> ReviewJobs for ReviewJobLiveness<Q> {
+    async fn is_live(&self, review: &StuckReview) -> Result<bool, ReviewError> {
+        let key = pull_requests_key(review)?;
+        let job = self
+            .0
+            .find_by_key(&JobKind::new(REVIEW_JOB_KIND), &JobDedupKey::new(key))
+            .await
+            .map_err(|error| ReviewError::Unexpected(error.into()))?;
+        Ok(job.is_some_and(|job| {
+            matches!(
+                job.state,
+                JobState::Queued { .. } | JobState::Running { .. }
+            )
+        }))
+    }
+}
+
+fn pull_requests_key(review: &StuckReview) -> Result<String, ReviewError> {
+    let invalid =
+        |error: pull_requests::domain::InvalidValue| ReviewError::Unexpected(error.into());
+    Ok(review_dedup_key(
+        PullRepositoryId(review.repository.0),
+        PullRequestNumber::new(review.number.get()).map_err(invalid)?,
+        &PullSha::parse(review.head.as_str()).map_err(invalid)?,
+    ))
+}
+
 fn review_request(task: &ReviewTask) -> Result<ReviewRequest, anyhow::Error> {
     Ok(ReviewRequest {
         repository: RepositoryRef::parse(
@@ -258,8 +300,8 @@ where
     }
 }
 
-pub async fn run_review_reconciler<W, A, R, P, S>(
-    reconciler: ReviewReconciler<W, A, R, P, S, SystemClock>,
+pub async fn run_review_reconciler<W, A, R, P, S, J>(
+    reconciler: ReviewReconciler<W, A, R, P, S, J, SystemClock>,
     interval: Duration,
     shutdown: impl std::future::Future<Output = ()>,
 ) where
@@ -268,6 +310,7 @@ pub async fn run_review_reconciler<W, A, R, P, S>(
     R: SnapshotReader,
     P: reviews::ports::OutputParser,
     S: SnapshotWorkspace,
+    J: ReviewJobs,
 {
     let mut shutdown = pin!(shutdown);
     let mut ticker = tokio::time::interval(interval);
@@ -282,6 +325,7 @@ pub async fn run_review_reconciler<W, A, R, P, S>(
             + report.failed
             + report.retries_started
             + report.snapshots_removed
+            + report.stuck_concluded
             + report.errors
             > 0
         {

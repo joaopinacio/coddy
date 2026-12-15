@@ -11,6 +11,7 @@ pub struct ReviewSettings {
     pub max_attempts: NonZeroU32,
     pub retry_base: Duration,
     pub retry_max: Duration,
+    pub stuck_after: Duration,
     pub batch: u32,
     pub caps: Caps,
 }
@@ -23,6 +24,7 @@ impl ReviewSettings {
             max_attempts: NonZeroU32::new(3).unwrap_or(NonZeroU32::MIN),
             retry_base: Duration::seconds(30),
             retry_max: Duration::minutes(10),
+            stuck_after: Duration::minutes(30),
             batch: 100,
             caps: Caps::default(),
         }

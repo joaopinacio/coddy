@@ -13,7 +13,7 @@ use reviews::domain::{
 };
 use reviews::ports::{
     Completion, DueRetry, FailedExecution, NewExecution, ReviewStore, ReviewWriter,
-    RunningExecution, SnapshotCleanup, StartRound, Verdict,
+    RunningExecution, SnapshotCleanup, StartRound, StuckReview, Verdict,
 };
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use time::OffsetDateTime;
@@ -413,6 +413,24 @@ impl ReviewWriter for PgReviewStore {
             .await
             .map_err(|error| failed(error, "record a snapshot removal"))?;
         one_row(updated.rows_affected())
+    }
+
+    async fn stuck_queued(
+        &self,
+        created_before: OffsetDateTime,
+        limit: u32,
+    ) -> Result<Vec<StuckReview>, ReviewError> {
+        let rows = sqlx::query(
+            "SELECT id, repository_id, pull_number, head_sha FROM reviews \
+             WHERE status = 'queued' AND created_at < $1 \
+             ORDER BY created_at, id LIMIT $2",
+        )
+        .bind(created_before)
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| failed(error, "list stuck reviews"))?;
+        rows.iter().map(convert::stuck).collect()
     }
 }
 

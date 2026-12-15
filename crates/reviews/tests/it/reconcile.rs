@@ -1,5 +1,5 @@
 use reviews::domain::{AgentFailure, InconclusiveReason, ReviewStatus, Severity};
-use reviews::ports::TaskStatus;
+use reviews::ports::{ReviewWriter, TaskStatus};
 use time::Duration;
 
 use crate::support::{ExecState, World, fabricated_finding, good_finding, request};
@@ -293,4 +293,91 @@ async fn ticking_again_after_a_review_ended_changes_nothing() {
 
     assert_eq!(report, reviews::reconcile::TickReport::default());
     assert_eq!(world.store.rows().findings.len(), 1);
+}
+
+fn minutes(count: i64) -> Duration {
+    Duration::minutes(count)
+}
+
+#[tokio::test]
+async fn a_review_queued_past_the_limit_with_no_live_job_becomes_inconclusive() {
+    let world = World::new();
+    world
+        .store
+        .open(&request(1, 'a'), world.clock.current())
+        .await
+        .unwrap();
+    world.clock.advance(world.settings.stuck_after + minutes(1));
+
+    let report = world.reconciler(vec![]).tick().await;
+
+    assert_eq!(report.stuck_concluded, 1);
+    assert_eq!(
+        world.store.status_of(1, 'a'),
+        ReviewStatus::Inconclusive(InconclusiveReason::Internal)
+    );
+    assert!(world.store.rows().reviews[0].completed_at.is_some());
+}
+
+#[tokio::test]
+async fn a_review_queued_for_less_than_the_limit_is_left_alone() {
+    let world = World::new();
+    world
+        .store
+        .open(&request(1, 'a'), world.clock.current())
+        .await
+        .unwrap();
+    world.clock.advance(world.settings.stuck_after - minutes(1));
+
+    let report = world.reconciler(vec![]).tick().await;
+
+    assert_eq!(report.stuck_concluded, 0);
+    assert_eq!(world.store.status_of(1, 'a'), ReviewStatus::Queued);
+}
+
+#[tokio::test]
+async fn a_stale_queued_review_with_a_live_job_is_left_alone() {
+    let world = World::new();
+    let opened = world
+        .store
+        .open(&request(1, 'a'), world.clock.current())
+        .await
+        .unwrap();
+    world.jobs.keep_alive(opened.review.id);
+    world.clock.advance(world.settings.stuck_after + minutes(1));
+
+    let report = world.reconciler(vec![]).tick().await;
+
+    assert_eq!(report.stuck_concluded, 0);
+    assert_eq!(world.store.status_of(1, 'a'), ReviewStatus::Queued);
+}
+
+#[tokio::test]
+async fn a_running_review_is_never_swept_however_old() {
+    let world = running_world().await;
+    world
+        .clock
+        .advance(world.settings.stuck_after + minutes(60));
+
+    let report = world.reconciler(vec![]).tick().await;
+
+    assert_eq!(report.stuck_concluded, 0);
+    assert_eq!(world.store.status_of(1, 'a'), ReviewStatus::Running);
+}
+
+#[tokio::test]
+async fn an_unreachable_job_queue_leaves_the_review_queued_and_counts_an_error() {
+    let world = World::new();
+    world
+        .store
+        .open(&request(1, 'a'), world.clock.current())
+        .await
+        .unwrap();
+    *world.jobs.down.lock().unwrap() = true;
+    world.clock.advance(world.settings.stuck_after + minutes(1));
+
+    let report = world.reconciler(vec![]).tick().await;
+
+    assert_eq!(report.errors, 1);
+    assert_eq!(world.store.status_of(1, 'a'), ReviewStatus::Queued);
 }

@@ -21,6 +21,7 @@ pub const DEFAULT_REVIEW_AGENT_DEADLINE_SECS: u64 = 600;
 pub const DEFAULT_REVIEW_MAX_ATTEMPTS: u64 = 3;
 pub const DEFAULT_REVIEW_RETRY_BACKOFF_SECS: u64 = 30;
 pub const DEFAULT_REVIEW_RECONCILE_INTERVAL_SECS: u64 = 5;
+pub const DEFAULT_REVIEW_STUCK_AFTER_SECS: u64 = 1_800;
 
 pub struct Config {
     pub address: String,
@@ -171,6 +172,10 @@ fn review_settings(source: &impl Fn(&str) -> Option<String>) -> anyhow::Result<R
     .ok()
     .and_then(std::num::NonZeroU32::new)
     .context("CODDY_REVIEW_MAX_ATTEMPTS is too large")?;
+    settings.stuck_after = seconds(
+        "CODDY_REVIEW_STUCK_AFTER_SECS",
+        DEFAULT_REVIEW_STUCK_AFTER_SECS,
+    )?;
     settings.retry_max = settings.retry_max.max(settings.retry_base);
     Ok(settings)
 }
@@ -325,6 +330,7 @@ mod tests {
         assert_eq!(config.review.agent_deadline, time::Duration::seconds(600));
         assert_eq!(config.review.max_attempts.get(), 3);
         assert_eq!(config.review.retry_base, time::Duration::seconds(30));
+        assert_eq!(config.review.stuck_after, time::Duration::seconds(1800));
         assert_eq!(
             config.review_reconcile_interval,
             std::time::Duration::from_secs(5)
@@ -338,9 +344,11 @@ mod tests {
         values.insert("CODDY_REVIEW_MAX_ATTEMPTS", "5".to_owned());
         values.insert("CODDY_REVIEW_RETRY_BACKOFF_SECS", "7".to_owned());
         values.insert("CODDY_REVIEW_RECONCILE_INTERVAL_SECS", "1".to_owned());
+        values.insert("CODDY_REVIEW_STUCK_AFTER_SECS", "90".to_owned());
 
         let config = load(&values).unwrap();
 
+        assert_eq!(config.review.stuck_after, time::Duration::seconds(90));
         assert_eq!(config.review.agent_deadline, time::Duration::seconds(120));
         assert_eq!(config.review.max_attempts.get(), 5);
         assert_eq!(config.review.retry_base, time::Duration::seconds(7));
@@ -370,6 +378,8 @@ mod tests {
             ("CODDY_REVIEW_MAX_ATTEMPTS", "99999999999"),
             ("CODDY_REVIEW_RETRY_BACKOFF_SECS", "-1"),
             ("CODDY_REVIEW_RECONCILE_INTERVAL_SECS", "0"),
+            ("CODDY_REVIEW_STUCK_AFTER_SECS", "0"),
+            ("CODDY_REVIEW_STUCK_AFTER_SECS", "never"),
         ] {
             let mut values = values();
             values.insert(key, value.to_owned());
