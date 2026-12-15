@@ -2090,6 +2090,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "snapshots"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "thiserror",
+ "time",
+]
+
+[[package]]
+name = "snapshots-git"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "snapshots",
+ "tempfile",
+ "time",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "socket2"
 version = "0.6.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
