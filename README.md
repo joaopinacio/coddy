@@ -70,6 +70,16 @@ The GitHub token never goes into a command line, a URL or a file. Git receives i
 
 A repository that is gone or refuses the token fails the job for good. Network errors and 5xx answers retry with backoff. Unselecting a repository leaves its cache in place.
 
+## Pull request polling
+
+Every `CODDY_POLL_INTERVAL_SECS` (60 by default) the backend queues one `pull_request.poll` job per monitored repository. The job lists the open pull requests (`GET /repos/{owner}/{repo}/pulls?state=open`, sorted by last update, 100 per page) with the stored `ETag`. A `304 Not Modified` answer costs no rate limit and queues nothing. Polling is not webhook based, so a new pull request or commit is seen within about one interval.
+
+Each pull request is stored with its title, author, base and head branch and SHA, state, draft flag and head repository. Pull requests that left the open list are marked `closed`.
+
+A `pull_request.review` job is queued for each pull request that is open, not a draft, and whose head branch lives in the same repository. Drafts, closed pull requests and forks (a head repository that differs from the base, or one that was deleted) are stored but never queued. A draft turning ready is queued on the next poll. The job key is `review:<repository id>:<number>:<head sha>`, so a new commit queues exactly one new review and polling again without a change queues none. Nothing handles `pull_request.review` jobs yet: they wait in the queue, untouched, until a review handler is registered.
+
+GitHub rules are honored. A rate limit answer defers the repository until `retry-after` or the reset time (one minute when GitHub gives no hint, one hour at most). A `x-poll-interval` header holds the next poll back at least that long, so the effective interval is rounded up to a multiple of `CODDY_POLL_INTERVAL_SECS`. A repository answering 404 is not polled again for 15 minutes.
+
 ## Configuration
 
 | Variable | Default | Purpose |
@@ -83,6 +93,7 @@ A repository that is gone or refuses the token fails the job for good. Network e
 | `CODDY_REPO_CACHE_DIR` | `repo-cache`, `/var/lib/coddy/repos` in the image | Where bare clones live. Must be writable. Compose keeps it in the `repo-cache` volume |
 | `CODDY_WORKER_CONCURRENCY` | `2` | Background jobs that run at once |
 | `CODDY_GIT_TIMEOUT_SECS` | `600` | Longest a clone or fetch may take. Git is killed after that and the job retries |
+| `CODDY_POLL_INTERVAL_SECS` | `60` | Seconds between pull request polls of each monitored repository |
 
 ## Develop
 
@@ -98,4 +109,4 @@ The tests also need `git` on the `PATH`.
 
 ## Status
 
-Early development. GitHub sign-in and repository selection work. The repository cache is tested against local remotes, not yet against github.com. Pull request polling and reviews are not implemented yet.
+Early development. GitHub sign-in and repository selection work. The repository cache is tested against local remotes, not yet against github.com. Pull requests are polled and review jobs are queued, tested against a mock of the GitHub API, not yet against github.com. Reviews themselves are not implemented yet.
