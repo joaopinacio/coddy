@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use anyhow::bail;
+use anyhow::{Context, bail};
 use repo_cache::domain::RepoKey;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,8 +57,10 @@ impl GitCacheConfig {
         if scheme.carries_credentials() && rest.contains('@') {
             bail!("the git base url must not carry credentials");
         }
+        let root = std::path::absolute(root.into())
+            .context("resolving the repository cache directory to an absolute path")?;
         Ok(Self {
-            root: root.into(),
+            root,
             base_url: base_url.to_owned(),
             scheme,
             timeout,

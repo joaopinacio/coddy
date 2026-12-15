@@ -117,6 +117,34 @@ async fn has_commit_tells_a_cached_commit_from_an_unknown_one() {
 }
 
 #[tokio::test]
+async fn a_relative_cache_root_syncs_and_finds_commits() {
+    let remotes = Remotes::new();
+    let remote = remotes.create("octocat", "hello");
+    let known = remote.commit("main", "a.txt", "one");
+    let cache_dir = tempfile::Builder::new()
+        .prefix("relative-root-")
+        .tempdir_in(".")
+        .unwrap();
+    let relative = std::path::PathBuf::from(cache_dir.path().file_name().unwrap());
+    let cache = GitRepoCache::new(
+        GitCacheConfig::new(&relative, &remotes.file_url(), Duration::from_secs(60)).unwrap(),
+        FixedToken(TOKEN),
+    );
+    let repo = key("octocat", "hello");
+
+    let path = cache.sync(&repo).await.unwrap();
+    let found = cache
+        .has_commit(&repo, &CommitSha::parse(&known).unwrap())
+        .await;
+
+    assert!(
+        path.is_absolute(),
+        "the cache path must be absolute: {path:?}"
+    );
+    assert!(found.unwrap());
+}
+
+#[tokio::test]
 async fn paths_stay_inside_the_cache_root_whatever_the_valid_name() {
     let cache_dir = TempDir::new().unwrap();
     let cache = GitRepoCache::new(
