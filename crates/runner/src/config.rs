@@ -87,7 +87,7 @@ impl Config {
                 let behavior = match source("CODDY_FAKE_BEHAVIOR") {
                     None => Behavior::Ok,
                     Some(raw) => Behavior::parse(raw.trim())
-                        .context("CODDY_FAKE_BEHAVIOR must be ok, slow or crash")?,
+                        .context("CODDY_FAKE_BEHAVIOR must be ok, slow, crash, finder, finder-fabricated or finder-invalid")?,
                 };
                 ProviderChoice::Fake(behavior)
             }

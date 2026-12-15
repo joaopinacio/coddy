@@ -22,6 +22,7 @@ pub struct Completion {
     pub duration_api_ms: Option<u64>,
     pub num_turns: u32,
     pub session_id: Option<String>,
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -51,6 +52,8 @@ struct Raw {
     duration_api_ms: Option<u64>,
     num_turns: u32,
     session_id: Option<String>,
+    #[serde(rename = "modelUsage")]
+    model_usage: Option<serde_json::Map<String, Value>>,
 }
 
 pub fn parse(stdout: &str) -> Result<Completion, ProviderError> {
@@ -78,6 +81,9 @@ pub fn parse(stdout: &str) -> Result<Completion, ProviderError> {
         duration_api_ms: raw.duration_api_ms,
         num_turns: raw.num_turns,
         session_id: raw.session_id,
+        model: raw
+            .model_usage
+            .and_then(|usage| usage.keys().next().cloned()),
     })
 }
 
@@ -182,6 +188,18 @@ mod tests {
         assert_eq!(completion.usage.input_tokens, 0);
         assert_eq!(completion.total_cost_usd, None);
         assert_eq!(completion.num_turns, 0);
+    }
+
+    #[test]
+    fn the_model_comes_from_the_per_model_usage_when_present() {
+        let with = parse(
+            r#"{"type":"result","subtype":"success","modelUsage":{"claude-b":{},"claude-a":{}}}"#,
+        )
+        .unwrap();
+        let without = parse(r#"{"type":"result","subtype":"success"}"#).unwrap();
+
+        assert_eq!(with.model.as_deref(), Some("claude-a"));
+        assert_eq!(without.model, None);
     }
 
     #[test]

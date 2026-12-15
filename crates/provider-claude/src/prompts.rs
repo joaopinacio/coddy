@@ -13,13 +13,21 @@ pub struct PromptRegistry(HashMap<String, Prompt>);
 
 impl PromptRegistry {
     pub fn bundled() -> Self {
-        Self::default().with(
-            "smoke",
-            Prompt {
-                text: SMOKE_PROMPT.to_owned(),
-                json_schema: None,
-            },
-        )
+        Self::default()
+            .with(
+                "smoke",
+                Prompt {
+                    text: SMOKE_PROMPT.to_owned(),
+                    json_schema: None,
+                },
+            )
+            .with(
+                finder_prompt::PROMPT_ID,
+                Prompt {
+                    text: finder_prompt::PROMPT.to_owned(),
+                    json_schema: Some(finder_prompt::OUTPUT_SCHEMA.to_owned()),
+                },
+            )
     }
 
     #[must_use]
@@ -46,6 +54,22 @@ mod tests {
         assert!(prompt.text.contains("changed-files.json"));
         assert_eq!(prompt.json_schema, None);
         assert_eq!(registry.get("missing"), None);
+    }
+
+    #[test]
+    fn the_bundled_registry_has_the_review_prompt_with_its_output_schema() {
+        let registry = PromptRegistry::bundled();
+
+        let prompt = registry
+            .get(finder_prompt::PROMPT_ID)
+            .expect("review prompt");
+
+        assert_eq!(prompt.text, finder_prompt::PROMPT);
+        assert_eq!(
+            prompt.json_schema.as_deref(),
+            Some(finder_prompt::OUTPUT_SCHEMA)
+        );
+        assert!(registry.get("smoke").is_some());
     }
 
     #[test]

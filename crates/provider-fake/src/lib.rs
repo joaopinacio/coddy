@@ -1,3 +1,5 @@
+mod finder;
+
 use provider::process::{ProcessSpec, run};
 use provider::{Invocation, Limits, Output, Provider, ProviderError};
 
@@ -12,6 +14,9 @@ pub enum Behavior {
     Ok,
     Slow,
     Crash,
+    Finder,
+    FinderFabricated,
+    FinderInvalid,
 }
 
 impl Behavior {
@@ -20,15 +25,19 @@ impl Behavior {
             "ok" => Some(Self::Ok),
             "slow" => Some(Self::Slow),
             "crash" => Some(Self::Crash),
+            "finder" => Some(Self::Finder),
+            "finder-fabricated" => Some(Self::FinderFabricated),
+            "finder-invalid" => Some(Self::FinderInvalid),
             _ => None,
         }
     }
 
-    fn script(self) -> &'static str {
+    fn script(self) -> Option<&'static str> {
         match self {
-            Self::Ok => OK_SCRIPT,
-            Self::Slow => SLOW_SCRIPT,
-            Self::Crash => CRASH_SCRIPT,
+            Self::Ok => Some(OK_SCRIPT),
+            Self::Slow => Some(SLOW_SCRIPT),
+            Self::Crash => Some(CRASH_SCRIPT),
+            Self::Finder | Self::FinderFabricated | Self::FinderInvalid => None,
         }
     }
 }
@@ -54,9 +63,12 @@ impl FakeProvider {
 impl Provider for FakeProvider {
     async fn run(&self, invocation: &Invocation, limits: &Limits) -> Result<Output, ProviderError> {
         let behavior = self.behavior_for(&invocation.prompt_id);
+        let Some(script) = behavior.script() else {
+            return finder::output(behavior, &invocation.snapshot, limits);
+        };
         let spec = ProcessSpec::new(SHELL)
             .arg("-c")
-            .arg(behavior.script())
+            .arg(script)
             .arg("fake")
             .arg(&invocation.prompt_id)
             .arg(&invocation.snapshot);

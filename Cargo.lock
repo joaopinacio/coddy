@@ -1562,6 +1562,7 @@ dependencies = [
 name = "provider-claude"
 version = "0.0.0"
 dependencies = [
+ "finder-prompt",
  "provider",
  "serde",
  "serde_json",
@@ -1575,6 +1576,7 @@ name = "provider-fake"
 version = "0.0.0"
 dependencies = [
  "provider",
+ "serde_json",
  "tempfile",
  "tokio",
 ]
