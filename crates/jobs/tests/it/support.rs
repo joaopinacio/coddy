@@ -122,6 +122,18 @@ impl JobQueue for InMemoryQueue {
             .find(|row| row.job.id == id)
             .map(|row| row.job.clone()))
     }
+
+    async fn find_by_key(
+        &self,
+        kind: &JobKind,
+        dedup_key: &DedupKey,
+    ) -> Result<Option<Job>, QueueError> {
+        let rows = self.rows.lock().expect("rows lock");
+        Ok(rows
+            .iter()
+            .find(|row| &row.job.kind == kind && &row.job.dedup_key == dedup_key)
+            .map(|row| row.job.clone()))
+    }
 }
 
 impl InMemoryQueue {

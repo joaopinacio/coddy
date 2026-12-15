@@ -3,7 +3,7 @@ mod stored;
 use std::num::NonZeroU32;
 
 use anyhow::Context;
-use jobs::domain::{ClaimedJob, Disposition, Enqueued, Job, JobId, JobKind, NewJob};
+use jobs::domain::{ClaimedJob, DedupKey, Disposition, Enqueued, Job, JobId, JobKind, NewJob};
 use jobs::ports::{JobQueue, QueueError};
 use sqlx::{PgPool, Row};
 use time::{Duration, OffsetDateTime};
@@ -169,6 +169,26 @@ impl JobQueue for PgJobQueue {
         .fetch_optional(&self.pool)
         .await
         .map_err(|error| unexpected(error, "find job"))?;
+        row.map(|row| StoredJob::try_from(row).map(|stored| stored.0))
+            .transpose()
+            .map_err(|error| unexpected(error, "read job"))
+    }
+
+    async fn find_by_key(
+        &self,
+        kind: &JobKind,
+        dedup_key: &DedupKey,
+    ) -> Result<Option<Job>, QueueError> {
+        let row = sqlx::query(
+            "SELECT id, kind, dedup_key, state, attempt, max_attempts, run_at, \
+                 lease_expires_at, last_error \
+             FROM jobs WHERE kind = $1 AND dedup_key = $2",
+        )
+        .bind(kind.as_str())
+        .bind(dedup_key.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| unexpected(error, "find job by key"))?;
         row.map(|row| StoredJob::try_from(row).map(|stored| stored.0))
             .transpose()
             .map_err(|error| unexpected(error, "read job"))

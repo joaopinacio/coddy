@@ -268,3 +268,28 @@ async fn the_payload_survives_a_round_trip(pool: PgPool) {
     assert_eq!(claimed.payload, serde_json::json!({ "key": "pr-1@abc" }));
     assert_eq!(claimed.kind, kind());
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_job_is_found_by_kind_and_dedup_key(pool: PgPool) {
+    let queue = PgJobQueue::new(pool);
+    let id = enqueue(&queue, job("pr-1@abc")).await;
+
+    let found = queue
+        .find_by_key(&kind(), &DedupKey::new("pr-1@abc"))
+        .await
+        .unwrap()
+        .unwrap();
+    let other_key = queue
+        .find_by_key(&kind(), &DedupKey::new("pr-2@abc"))
+        .await
+        .unwrap();
+    let other_kind = queue
+        .find_by_key(&JobKind::new("poll"), &DedupKey::new("pr-1@abc"))
+        .await
+        .unwrap();
+
+    assert_eq!(found.id, id);
+    assert!(matches!(found.state, JobState::Queued { .. }));
+    assert!(other_key.is_none());
+    assert!(other_kind.is_none());
+}

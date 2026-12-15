@@ -2,7 +2,7 @@ use std::future::Future;
 
 use time::{Duration, OffsetDateTime};
 
-use crate::domain::{ClaimedJob, Disposition, Enqueued, Job, JobId, JobKind, NewJob};
+use crate::domain::{ClaimedJob, DedupKey, Disposition, Enqueued, Job, JobId, JobKind, NewJob};
 
 #[derive(Debug, thiserror::Error)]
 pub enum QueueError {
@@ -36,6 +36,12 @@ pub trait JobQueue: Send + Sync + 'static {
     ) -> impl Future<Output = Result<(), QueueError>> + Send;
 
     fn find(&self, id: JobId) -> impl Future<Output = Result<Option<Job>, QueueError>> + Send;
+
+    fn find_by_key(
+        &self,
+        kind: &JobKind,
+        dedup_key: &DedupKey,
+    ) -> impl Future<Output = Result<Option<Job>, QueueError>> + Send;
 }
 
 pub trait Clock: Send + Sync + 'static {
