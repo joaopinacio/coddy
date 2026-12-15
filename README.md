@@ -62,6 +62,14 @@ curl -X DELETE -H "Authorization: Bearer $CODDY_API_TOKEN" localhost:3000/reposi
 
 Forks can be selected and carry `fork: true`. Names outside the GitHub charset answer `400` with code `invalid_repository`. Errors are JSON `{"code": "..."}`.
 
+## Repository cache
+
+Selecting a repository queues a `repository.clone` job. The worker runs it with the `git` binary and keeps a bare copy under `CODDY_REPO_CACHE_DIR` as `<owner>/<name>.git`. The first run clones, later runs fetch every branch and drop deleted ones. Safe to repeat and safe after a crash: a clone is built in `.incoming/` and renamed into place only when complete.
+
+The GitHub token never goes into a command line, a URL or a file. Git receives it through the environment of the child process and a credential helper scoped to `https://github.com`. Git runs with an empty environment otherwise, no hooks, no submodules, only the `https` protocol and object checks on transfer.
+
+A repository that is gone or refuses the token fails the job for good. Network errors and 5xx answers retry with backoff. Unselecting a repository leaves its cache in place.
+
 ## Configuration
 
 | Variable | Default | Purpose |
@@ -72,6 +80,9 @@ Forks can be selected and carry `fork: true`. Names outside the GitHub charset a
 | `CODDY_GITHUB_CLIENT_ID` | the Coddy app | Use your own GitHub OAuth app instead |
 | `ADDRESS` | `0.0.0.0:3000` | Listen address |
 | `LOG_FILTER` | `info` | `tracing` filter |
+| `CODDY_REPO_CACHE_DIR` | `repo-cache`, `/var/lib/coddy/repos` in the image | Where bare clones live. Must be writable. Compose keeps it in the `repo-cache` volume |
+| `CODDY_WORKER_CONCURRENCY` | `2` | Background jobs that run at once |
+| `CODDY_GIT_TIMEOUT_SECS` | `600` | Longest a clone or fetch may take. Git is killed after that and the job retries |
 
 ## Develop
 
@@ -83,6 +94,8 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
+The tests also need `git` on the `PATH`.
+
 ## Status
 
-Early development. GitHub sign-in and repository selection work. Cloning, pull request polling and reviews are not implemented yet.
+Early development. GitHub sign-in and repository selection work. The repository cache is tested against local remotes, not yet against github.com. Pull request polling and reviews are not implemented yet.

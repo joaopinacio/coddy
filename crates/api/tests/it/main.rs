@@ -1,5 +1,12 @@
+#![allow(
+    clippy::unwrap_used,
+    reason = "test helpers outside #[test] functions may unwrap"
+)]
+
+mod clone_job;
 mod github_auth;
 mod github_client;
 mod health;
 mod repositories;
+mod shutdown;
 mod support;

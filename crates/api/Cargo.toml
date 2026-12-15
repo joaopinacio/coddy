@@ -23,15 +23,18 @@ health-postgres.workspace = true
 jobs.workspace = true
 jobs-postgres.workspace = true
 platform.workspace = true
+repo-cache.workspace = true
+repo-cache-git.workspace = true
 repositories.workspace = true
 repositories-github.workspace = true
 repositories-http.workspace = true
 repositories-postgres.workspace = true
 sqlx = { workspace = true, features = ["macros", "migrate"] }
 time.workspace = true
-tokio = { workspace = true, features = ["net", "signal", "time"] }
+tokio = { workspace = true, features = ["net", "signal", "sync", "time"] }
 
 [dev-dependencies]
 serde_json.workspace = true
+tempfile.workspace = true
 tower = { workspace = true, features = ["util"] }
 wiremock.workspace = true

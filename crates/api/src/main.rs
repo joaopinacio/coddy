@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use api::config::Config;
+use api::server::Shutdown;
 use github_auth_github::GithubUrls;
 use tokio::net::TcpListener;
 
@@ -19,6 +20,16 @@ async fn main() -> anyhow::Result<()> {
         urls,
     )?;
     let poller = tokio::spawn(api::poll_github_login(github.clone()));
+    let cache = std::sync::Arc::new(api::repo_cache(
+        github.clone(),
+        config.repo_cache_dir,
+        config.git_timeout,
+    )?);
+    let worker = api::clone_worker(
+        pool.clone(),
+        cache,
+        api::worker_config(config.worker_concurrency, config.git_timeout),
+    );
     let app = api::app(
         pool,
         github,
@@ -27,8 +38,16 @@ async fn main() -> anyhow::Result<()> {
         Duration::from_secs(10),
     )?;
     let listener = TcpListener::bind(&config.address).await?;
-    let served = api::server::serve(listener, app).await;
+    let shutdown = Shutdown::on_signals()?;
+    let working = tokio::spawn({
+        let stop = shutdown.signal();
+        async move { worker.run(stop).await }
+    });
+    let served = api::server::serve(listener, app, shutdown.signal()).await;
+    shutdown.trigger();
+    let drained = working.await;
     poller.abort();
     served?;
+    drained?;
     Ok(())
 }

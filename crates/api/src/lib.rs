@@ -1,6 +1,9 @@
+pub mod clone_job;
 pub mod config;
 pub mod server;
 
+use std::num::NonZeroUsize;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,10 +19,16 @@ use github_auth_postgres::PgAuthStateStore;
 use health::service::HealthService;
 use health_postgres::PgDatabaseProbe;
 use jobs::domain::{DedupKey, JobKind, NewJob};
+use jobs::handler::JobRegistry;
 use jobs::ports::{JobQueue, QueueError};
+use jobs::retry::Backoff;
+use jobs::worker::{Worker, WorkerConfig};
 use jobs_postgres::PgJobQueue;
 use platform::auth::{ApiToken, require_bearer};
 use platform::secrets::{SecretBox, SecretKey};
+use repo_cache::domain::{AccessToken, TokenError};
+use repo_cache::ports::{RepoCache, TokenSource as CacheTokenSource};
+use repo_cache_git::{GitCacheConfig, GitRepoCache};
 use repositories::clone_task::{CLONE_JOB_KIND, CloneTask};
 use repositories::domain::RepositoryError;
 use repositories::ports::CloneScheduler;
@@ -30,6 +39,11 @@ use sqlx::PgPool;
 use time::OffsetDateTime;
 
 const GITHUB_TIMEOUT: Duration = Duration::from_secs(15);
+const WORKER_POLL_INTERVAL: Duration = Duration::from_secs(2);
+const LEASE_MARGIN: Duration = Duration::from_secs(60);
+const RETRY_BASE: time::Duration = time::Duration::seconds(30);
+const RETRY_MAX: time::Duration = time::Duration::minutes(15);
+pub const GITHUB_GIT_URL: &str = "https://github.com";
 
 pub struct SystemClock;
 
@@ -67,7 +81,42 @@ impl TokenSource for AuthTokens {
     }
 }
 
+pub struct CacheTokens(Arc<GithubAuth>);
+
+impl CacheTokens {
+    pub fn new(github: Arc<GithubAuth>) -> Self {
+        Self(github)
+    }
+}
+
+impl CacheTokenSource for CacheTokens {
+    async fn token(&self) -> Result<AccessToken, TokenError> {
+        match self.0.access_token().await {
+            Ok(token) => Ok(AccessToken::new(token.expose().to_owned())),
+            Err(AuthError::NotConnected) => Err(TokenError::NotConnected),
+            Err(AuthError::ReauthenticationRequired) => Err(TokenError::ReauthenticationRequired),
+            Err(AuthError::Unavailable(source)) => Err(TokenError::Unavailable(source)),
+            Err(error) => Err(TokenError::Unexpected(error.into())),
+        }
+    }
+}
+
+pub fn repo_cache(
+    github: Arc<GithubAuth>,
+    root: PathBuf,
+    git_timeout: Duration,
+) -> anyhow::Result<GitRepoCache<CacheTokens>> {
+    let config = GitCacheConfig::new(root, GITHUB_GIT_URL, git_timeout)?;
+    Ok(GitRepoCache::new(config, CacheTokens::new(github)))
+}
+
 pub struct CloneJobs<Q>(Arc<Q>);
+
+impl<Q> CloneJobs<Q> {
+    pub fn new(queue: Arc<Q>) -> Self {
+        Self(queue)
+    }
+}
 
 impl<Q: JobQueue> CloneScheduler for CloneJobs<Q> {
     async fn schedule(&self, task: &CloneTask, now: OffsetDateTime) -> Result<(), RepositoryError> {
@@ -135,6 +184,36 @@ pub fn app(
         health_http::router(health).merge(protected),
         timeout,
     ))
+}
+
+pub fn worker_config(concurrency: NonZeroUsize, git_timeout: Duration) -> WorkerConfig {
+    WorkerConfig {
+        concurrency,
+        lease: time::Duration::try_from(git_timeout + LEASE_MARGIN)
+            .unwrap_or(time::Duration::hours(1)),
+        poll_interval: WORKER_POLL_INTERVAL,
+        backoff: Backoff {
+            base: RETRY_BASE,
+            max: RETRY_MAX,
+        },
+    }
+}
+
+pub fn clone_worker<C: RepoCache>(
+    pool: PgPool,
+    cache: Arc<C>,
+    config: WorkerConfig,
+) -> Worker<PgJobQueue, SystemClock> {
+    let registry = JobRegistry::new().register(
+        JobKind::new(CLONE_JOB_KIND),
+        clone_job::CloneHandler::new(cache),
+    );
+    Worker::new(
+        Arc::new(PgJobQueue::new(pool)),
+        Arc::new(SystemClock),
+        registry,
+        config,
+    )
 }
 
 pub async fn poll_github_login(github: Arc<GithubAuth>) {

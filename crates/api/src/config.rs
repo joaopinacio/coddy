@@ -1,8 +1,15 @@
+use std::num::NonZeroUsize;
+use std::path::PathBuf;
+use std::time::Duration;
+
 use anyhow::Context;
 use platform::auth::ApiToken;
 use platform::secrets::SecretKey;
 
 pub const DEFAULT_GITHUB_CLIENT_ID: &str = "Ov23liXjUY8hujgeJbNG";
+pub const DEFAULT_REPO_CACHE_DIR: &str = "repo-cache";
+pub const DEFAULT_WORKER_CONCURRENCY: u64 = 2;
+pub const DEFAULT_GIT_TIMEOUT_SECS: u64 = 600;
 
 pub struct Config {
     pub address: String,
@@ -11,6 +18,23 @@ pub struct Config {
     pub api_token: ApiToken,
     pub secret_key: SecretKey,
     pub github_client_id: String,
+    pub repo_cache_dir: PathBuf,
+    pub worker_concurrency: NonZeroUsize,
+    pub git_timeout: Duration,
+}
+
+fn positive(
+    source: &impl Fn(&str) -> Option<String>,
+    key: &str,
+    default: u64,
+) -> anyhow::Result<u64> {
+    let Some(raw) = source(key) else {
+        return Ok(default);
+    };
+    match raw.trim().parse::<u64>() {
+        Ok(value) if value > 0 => Ok(value),
+        _ => anyhow::bail!("{key} must be a positive whole number"),
+    }
 }
 
 impl Config {
@@ -26,6 +50,27 @@ impl Config {
                 .context("CODDY_SECRET_KEY is invalid")?,
             github_client_id: source("CODDY_GITHUB_CLIENT_ID")
                 .unwrap_or_else(|| DEFAULT_GITHUB_CLIENT_ID.to_owned()),
+            repo_cache_dir: match source("CODDY_REPO_CACHE_DIR") {
+                Some(dir) if dir.trim().is_empty() => {
+                    anyhow::bail!("CODDY_REPO_CACHE_DIR must not be empty")
+                }
+                Some(dir) => PathBuf::from(dir),
+                None => PathBuf::from(DEFAULT_REPO_CACHE_DIR),
+            },
+            worker_concurrency: NonZeroUsize::new(
+                usize::try_from(positive(
+                    &source,
+                    "CODDY_WORKER_CONCURRENCY",
+                    DEFAULT_WORKER_CONCURRENCY,
+                )?)
+                .context("CODDY_WORKER_CONCURRENCY is too large")?,
+            )
+            .context("CODDY_WORKER_CONCURRENCY must be positive")?,
+            git_timeout: Duration::from_secs(positive(
+                &source,
+                "CODDY_GIT_TIMEOUT_SECS",
+                DEFAULT_GIT_TIMEOUT_SECS,
+            )?),
         })
     }
 }
@@ -57,6 +102,48 @@ mod tests {
         assert_eq!(config.address, "0.0.0.0:3000");
         assert_eq!(config.log_filter, "info");
         assert_eq!(config.github_client_id, DEFAULT_GITHUB_CLIENT_ID);
+        assert_eq!(
+            config.repo_cache_dir,
+            std::path::PathBuf::from("repo-cache")
+        );
+        assert_eq!(config.worker_concurrency.get(), 2);
+        assert_eq!(config.git_timeout, std::time::Duration::from_secs(600));
+    }
+
+    #[test]
+    fn lets_the_cache_and_worker_settings_be_overridden() {
+        let mut values = values();
+        values.insert("CODDY_REPO_CACHE_DIR", "/var/lib/coddy/repos".to_owned());
+        values.insert("CODDY_WORKER_CONCURRENCY", "5".to_owned());
+        values.insert("CODDY_GIT_TIMEOUT_SECS", "90".to_owned());
+
+        let config = load(&values).unwrap();
+
+        assert_eq!(
+            config.repo_cache_dir,
+            std::path::PathBuf::from("/var/lib/coddy/repos")
+        );
+        assert_eq!(config.worker_concurrency.get(), 5);
+        assert_eq!(config.git_timeout, std::time::Duration::from_secs(90));
+    }
+
+    #[test]
+    fn unusable_cache_and_worker_settings_stop_startup() {
+        for (key, value) in [
+            ("CODDY_WORKER_CONCURRENCY", "0"),
+            ("CODDY_WORKER_CONCURRENCY", "many"),
+            ("CODDY_GIT_TIMEOUT_SECS", "0"),
+            ("CODDY_GIT_TIMEOUT_SECS", "-1"),
+            ("CODDY_GIT_TIMEOUT_SECS", "soon"),
+            ("CODDY_REPO_CACHE_DIR", ""),
+        ] {
+            let mut values = values();
+            values.insert(key, value.to_owned());
+
+            let error = load(&values).err().expect("startup should fail");
+
+            assert!(error.to_string().contains(key), "{key}={value}: {error}");
+        }
     }
 
     #[test]
