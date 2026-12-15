@@ -11,7 +11,7 @@ wildcards = "deny"
 allow-wildcard-paths = true
 deny = [
     { crate = "axum", wrappers = ["api", "github-auth-http", "health-http", "platform"] },
-    { crate = "sqlx", wrappers = ["api", "github-auth-postgres", "health-postgres", "platform"] },
+    { crate = "sqlx", wrappers = ["api", "github-auth-postgres", "health-postgres", "jobs-postgres", "platform"] },
     { crate = "platform", wrappers = ["api", "github-auth-http", "github-auth-postgres"] },
     { crate = "health", wrappers = ["api", "health-http", "health-postgres"] },
     { crate = "reqwest", wrappers = ["github-auth-github"] },
@@ -21,6 +21,8 @@ deny = [
     { crate = "github-auth-postgres", wrappers = ["api"] },
     { crate = "health-http", wrappers = ["api"] },
     { crate = "health-postgres", wrappers = ["api"] },
+    { crate = "jobs", wrappers = ["api", "jobs-postgres"] },
+    { crate = "jobs-postgres", wrappers = ["api"] },
 ]
 
 [sources]

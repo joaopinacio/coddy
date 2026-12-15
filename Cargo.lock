@@ -1134,6 +1134,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "jobs-postgres"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "jobs",
+ "serde_json",
+ "sqlx",
+ "time",
+ "tokio",
+]
+
+[[package]]
 name = "jobserver"
 version = "0.1.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
