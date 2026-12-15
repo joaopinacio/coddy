@@ -1,8 +1,10 @@
 pub mod clone_job;
 pub mod config;
+pub mod pipeline;
 pub mod polling;
 pub mod server;
 
+pub use pipeline::{ReviewCache, ReviewJob, ReviewSnapshots, ReviewTasks, run_review_reconciler};
 pub use polling::{MonitoredRepos, PollJob, PollJobs, ReviewJobs, run_poll_scheduler};
 
 use std::num::NonZeroUsize;
@@ -33,7 +35,7 @@ use platform::auth::{ApiToken, require_bearer};
 use platform::secrets::{SecretBox, SecretKey};
 use pull_requests::planner::PollPlanner;
 use pull_requests::poll::PollService;
-use pull_requests::tasks::POLL_JOB_KIND;
+use pull_requests::tasks::{POLL_JOB_KIND, REVIEW_JOB_KIND};
 use pull_requests_github::GithubPullRequestClient;
 use pull_requests_postgres::PgPullRequestStore;
 use repo_cache::domain::{AccessToken, RepoKey, TokenError};
@@ -45,6 +47,12 @@ use repositories::ports::CloneScheduler;
 use repositories::service::RepositoryService;
 use repositories_github::GithubRepositoryClient;
 use repositories_postgres::PgRepositoryStore;
+use reviews::reconcile::ReviewReconciler;
+use reviews::settings::ReviewSettings;
+use reviews::start::ReviewStarter;
+use reviews_claude::ClaudeOutputParser;
+use reviews_fs::FsSnapshotReader;
+use reviews_postgres::PgReviewStore;
 use snapshots::domain::{Limits, Repository};
 use snapshots::ports::{RepositoryPaths, Snapshots};
 use snapshots_git::{GitSnapshots, GitSnapshotsConfig};
@@ -333,4 +341,62 @@ pub async fn poll_github_login(github: Arc<GithubAuth>) {
         let wait = github.advance_login().await;
         tokio::time::sleep(wait.unsigned_abs()).await;
     }
+}
+
+pub type PgReviewJob<C, S> =
+    ReviewJob<PgReviewStore, ReviewCache<C>, ReviewSnapshots<S>, ReviewTasks>;
+
+pub fn review_job<C: RepoCache, S: Snapshots>(
+    pool: PgPool,
+    cache: Arc<C>,
+    snapshots: Arc<S>,
+    tasks: Arc<PgTaskService>,
+    settings: ReviewSettings,
+) -> PgReviewJob<C, S> {
+    ReviewJob::new(ReviewStarter::new(
+        PgReviewStore::new(pool),
+        ReviewCache::new(cache),
+        ReviewSnapshots::new(snapshots),
+        ReviewTasks::new(tasks),
+        SystemClock,
+        settings,
+    ))
+}
+
+pub fn register_review_job<C: RepoCache, S: Snapshots>(
+    registry: JobRegistry,
+    job: PgReviewJob<C, S>,
+) -> JobRegistry {
+    registry.register(JobKind::new(REVIEW_JOB_KIND), job)
+}
+
+pub type PgReviewReconciler<S> = ReviewReconciler<
+    PgReviewStore,
+    ReviewTasks,
+    FsSnapshotReader,
+    ClaudeOutputParser,
+    ReviewSnapshots<S>,
+    SystemClock,
+>;
+
+pub fn review_reconciler<S: Snapshots>(
+    pool: PgPool,
+    snapshots: Arc<S>,
+    tasks: Arc<PgTaskService>,
+    snapshot_dir: PathBuf,
+    settings: ReviewSettings,
+) -> PgReviewReconciler<S> {
+    ReviewReconciler::new(
+        PgReviewStore::new(pool),
+        ReviewTasks::new(tasks),
+        FsSnapshotReader::new(snapshot_dir),
+        ClaudeOutputParser,
+        ReviewSnapshots::new(snapshots),
+        SystemClock,
+        settings,
+    )
+}
+
+pub fn review_store(pool: PgPool) -> PgReviewStore {
+    PgReviewStore::new(pool)
 }

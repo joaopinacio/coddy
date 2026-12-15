@@ -5,6 +5,7 @@ use std::time::Duration;
 use anyhow::Context;
 use platform::auth::ApiToken;
 use platform::secrets::SecretKey;
+use reviews::settings::ReviewSettings;
 use snapshots::domain::Limits;
 
 pub const DEFAULT_GITHUB_CLIENT_ID: &str = "Ov23liXjUY8hujgeJbNG";
@@ -16,6 +17,10 @@ pub const DEFAULT_GIT_TIMEOUT_SECS: u64 = 600;
 pub const DEFAULT_POLL_INTERVAL_SECS: u64 = 60;
 pub const DEFAULT_RUNNER_ADDRESS: &str = "0.0.0.0:3001";
 pub const DEFAULT_TASK_LEASE_SECS: u64 = 60;
+pub const DEFAULT_REVIEW_AGENT_DEADLINE_SECS: u64 = 600;
+pub const DEFAULT_REVIEW_MAX_ATTEMPTS: u64 = 3;
+pub const DEFAULT_REVIEW_RETRY_BACKOFF_SECS: u64 = 30;
+pub const DEFAULT_REVIEW_RECONCILE_INTERVAL_SECS: u64 = 5;
 
 pub struct Config {
     pub address: String,
@@ -34,6 +39,8 @@ pub struct Config {
     pub snapshot_dir: PathBuf,
     pub snapshot_max_age: Duration,
     pub snapshot_limits: Limits,
+    pub review: ReviewSettings,
+    pub review_reconcile_interval: Duration,
 }
 
 fn positive(
@@ -72,6 +79,7 @@ impl Config {
             api_token.trim() != runner_token.trim(),
             "CODDY_RUNNER_TOKEN must differ from CODDY_API_TOKEN"
         );
+        let review = review_settings(&source)?;
         Ok(Self {
             address: source("ADDRESS").unwrap_or_else(|| "0.0.0.0:3000".to_owned()),
             database_url: required("DATABASE_URL")?,
@@ -130,8 +138,41 @@ impl Config {
                 )?,
                 ..defaults
             },
+            review,
+            review_reconcile_interval: Duration::from_secs(positive(
+                &source,
+                "CODDY_REVIEW_RECONCILE_INTERVAL_SECS",
+                DEFAULT_REVIEW_RECONCILE_INTERVAL_SECS,
+            )?),
         })
     }
+}
+
+fn review_settings(source: &impl Fn(&str) -> Option<String>) -> anyhow::Result<ReviewSettings> {
+    let seconds = |key: &str, default: u64| -> anyhow::Result<time::Duration> {
+        let value = i64::try_from(positive(source, key, default)?)
+            .with_context(|| format!("{key} is too large"))?;
+        Ok(time::Duration::seconds(value))
+    };
+    let mut settings = ReviewSettings::new(finder_prompt::PROMPT_ID);
+    settings.agent_deadline = seconds(
+        "CODDY_REVIEW_AGENT_DEADLINE_SECS",
+        DEFAULT_REVIEW_AGENT_DEADLINE_SECS,
+    )?;
+    settings.retry_base = seconds(
+        "CODDY_REVIEW_RETRY_BACKOFF_SECS",
+        DEFAULT_REVIEW_RETRY_BACKOFF_SECS,
+    )?;
+    settings.max_attempts = u32::try_from(positive(
+        source,
+        "CODDY_REVIEW_MAX_ATTEMPTS",
+        DEFAULT_REVIEW_MAX_ATTEMPTS,
+    )?)
+    .ok()
+    .and_then(std::num::NonZeroU32::new)
+    .context("CODDY_REVIEW_MAX_ATTEMPTS is too large")?;
+    settings.retry_max = settings.retry_max.max(settings.retry_base);
+    Ok(settings)
 }
 
 #[cfg(test)]
@@ -266,6 +307,69 @@ mod tests {
             ("CODDY_SNAPSHOT_MAX_FILES", "many"),
             ("CODDY_SNAPSHOT_MAX_BYTES", "0"),
             ("CODDY_SNAPSHOT_MAX_BYTES", "-5"),
+        ] {
+            let mut values = values();
+            values.insert(key, value.to_owned());
+
+            let error = load(&values).err().expect("startup should fail");
+
+            assert!(error.to_string().contains(key), "{key}={value}: {error}");
+        }
+    }
+
+    #[test]
+    fn applies_review_defaults() {
+        let config = load(&values()).unwrap();
+
+        assert_eq!(config.review.prompt_id, finder_prompt::PROMPT_ID);
+        assert_eq!(config.review.agent_deadline, time::Duration::seconds(600));
+        assert_eq!(config.review.max_attempts.get(), 3);
+        assert_eq!(config.review.retry_base, time::Duration::seconds(30));
+        assert_eq!(
+            config.review_reconcile_interval,
+            std::time::Duration::from_secs(5)
+        );
+    }
+
+    #[test]
+    fn lets_the_review_settings_be_overridden() {
+        let mut values = values();
+        values.insert("CODDY_REVIEW_AGENT_DEADLINE_SECS", "120".to_owned());
+        values.insert("CODDY_REVIEW_MAX_ATTEMPTS", "5".to_owned());
+        values.insert("CODDY_REVIEW_RETRY_BACKOFF_SECS", "7".to_owned());
+        values.insert("CODDY_REVIEW_RECONCILE_INTERVAL_SECS", "1".to_owned());
+
+        let config = load(&values).unwrap();
+
+        assert_eq!(config.review.agent_deadline, time::Duration::seconds(120));
+        assert_eq!(config.review.max_attempts.get(), 5);
+        assert_eq!(config.review.retry_base, time::Duration::seconds(7));
+        assert_eq!(
+            config.review_reconcile_interval,
+            std::time::Duration::from_secs(1)
+        );
+    }
+
+    #[test]
+    fn a_long_backoff_raises_the_backoff_ceiling_with_it() {
+        let mut values = values();
+        values.insert("CODDY_REVIEW_RETRY_BACKOFF_SECS", "3600".to_owned());
+
+        let config = load(&values).unwrap();
+
+        assert_eq!(config.review.retry_delay(1), time::Duration::hours(1));
+        assert_eq!(config.review.retry_delay(4), time::Duration::hours(1));
+    }
+
+    #[test]
+    fn unusable_review_settings_stop_startup() {
+        for (key, value) in [
+            ("CODDY_REVIEW_AGENT_DEADLINE_SECS", "0"),
+            ("CODDY_REVIEW_AGENT_DEADLINE_SECS", "soon"),
+            ("CODDY_REVIEW_MAX_ATTEMPTS", "0"),
+            ("CODDY_REVIEW_MAX_ATTEMPTS", "99999999999"),
+            ("CODDY_REVIEW_RETRY_BACKOFF_SECS", "-1"),
+            ("CODDY_REVIEW_RECONCILE_INTERVAL_SECS", "0"),
         ] {
             let mut values = values();
             values.insert(key, value.to_owned());

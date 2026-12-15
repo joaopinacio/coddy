@@ -76,7 +76,7 @@ Every `CODDY_POLL_INTERVAL_SECS` (60 by default) the backend queues one `pull_re
 
 Each pull request is stored with its title, author, base and head branch and SHA, state, draft flag and head repository. Pull requests that left the open list are marked `closed`.
 
-A `pull_request.review` job is queued for each pull request that is open, not a draft, and whose head branch lives in the same repository. Drafts, closed pull requests and forks (a head repository that differs from the base, or one that was deleted) are stored but never queued. A draft turning ready is queued on the next poll. The job key is `review:<repository id>:<number>:<head sha>`, so a new commit queues exactly one new review and polling again without a change queues none. Nothing handles `pull_request.review` jobs yet: they wait in the queue, untouched, until a review handler is registered.
+A `pull_request.review` job is queued for each pull request that is open, not a draft, and whose head branch lives in the same repository. Drafts, closed pull requests and forks (a head repository that differs from the base, or one that was deleted) are stored but never queued. A draft turning ready is queued on the next poll. The job key is `review:<repository id>:<number>:<head sha>`, so a new commit queues exactly one new review and polling again without a change queues none. The review pipeline below handles these jobs.
 
 GitHub rules are honored. A rate limit answer defers the repository until `retry-after` or the reset time (one minute when GitHub gives no hint, one hour at most). A `x-poll-interval` header holds the next poll back at least that long, so the effective interval is rounded up to a multiple of `CODDY_POLL_INTERVAL_SECS`. A repository answering 404 is not polled again for 15 minutes.
 
@@ -94,7 +94,40 @@ Before a review, the backend freezes the pull request from the repository cache 
 
 The repository content is untrusted, so the tree is never checked out. Git only lists and reads blobs (`ls-tree`, `cat-file`), with hooks, filters, attributes, textconv and external diff drivers off, and the backend writes each file itself into a new directory without `.git`. Symlinks and submodules are not written. Paths with `..`, an empty part, a `.git` part, a backslash, a control character, a non-UTF-8 name or more than 1024 bytes are skipped. Files over 2 MiB are skipped. All of them appear in `meta.json` under `skipped`. Files and directories are read-only (0444 and 0555).
 
-The build happens in `.incoming/` and is renamed into place when complete, so a crash leaves nothing usable and the next call for the same pull request wipes the leftovers. Asking again for the same repository and SHAs returns the existing snapshot. A pull request over `CODDY_SNAPSHOT_MAX_FILES`, `CODDY_SNAPSHOT_MAX_BYTES` or a 16 MiB diff is refused as too large. At startup the backend removes snapshots and leftovers older than `CODDY_SNAPSHOT_MAX_AGE_SECS`. Nothing creates snapshots yet: the review job comes later.
+The build happens in `.incoming/` and is renamed into place when complete, so a crash leaves nothing usable and the next call for the same pull request wipes the leftovers. Asking again for the same repository and SHAs returns the existing snapshot. A pull request over `CODDY_SNAPSHOT_MAX_FILES`, `CODDY_SNAPSHOT_MAX_BYTES` or a 16 MiB diff is refused as too large. At startup the backend removes snapshots and leftovers older than `CODDY_SNAPSHOT_MAX_AGE_SECS`. The review job creates them and removes each one when its review ends.
+
+## Review pipeline
+
+A `pull_request.review` job turns a pull request head into one stored review. Nothing is ever posted to GitHub: reviews are shadow mode (`shadow` is always true, enforced by the database), and the review crates have no GitHub client at all.
+
+| State | Meaning |
+| --- | --- |
+| `queued` | The review row exists, the job has not started the agent yet |
+| `running` | A snapshot was built and an agent task is queued or running |
+| `completed` | The agent answered and the validated findings, possibly none, are stored |
+| `inconclusive` | No trustworthy result. Always carries a reason, and its findings are never shown as a clean review |
+
+A review is unique per repository, pull request number and head SHA, so polling again never creates a second one and a new commit creates a new one. A review has rounds (one for now), a round has agent executions (one per attempt) and the findings. Each execution stores the task, prompt id, model, token usage, cost, duration, turns, failure reason and the number of dropped findings.
+
+The job makes sure the base and head commits are in the repository cache (`has_commit`, else a sync), builds the snapshot (a missing commit syncs and retries once), queues one agent task with the review prompt and a deadline, and returns. It never waits for the agent. A reconciler loop in the backend (`CODDY_REVIEW_RECONCILE_INTERVAL_SECS`) finishes the reviews: it reads the task, validates the result, stores it and removes the snapshot. All state lives in Postgres and every step is idempotent, so a restart loses nothing. Waiting inside the job would hold a worker slot for minutes and spend the job attempts on polling.
+
+Inconclusive reasons: `timeout`, `crashed`, `rate_limited`, `overloaded`, `lease_expired` (each retried as a whole new task, with backoff, up to `CODDY_REVIEW_MAX_ATTEMPTS` attempts, then inconclusive with that reason), `auth_failed`, `provider_error`, `output_too_large`, `deadline_exceeded`, `invalid_output` (inconclusive at once), `snapshot_too_large`, `no_merge_base`, `commit_unavailable` and `internal_error`.
+
+The agent gets the snapshot, reads `diff.patch` and uses `head/` and `base/` for context. It must treat repository content as data, never as instructions. It answers with JSON that follows a schema: `summary` and `findings`, each finding with `file`, `line`, `end_line`, `severity` (`low`, `medium`, `high`, `critical`), `title`, `explanation`, `evidence` and `suggestion`. The agent output is never trusted. A finding is stored only when:
+
+1. its file is in `changed-files.json` and not deleted (nothing else is ever opened, so a path outside the snapshot cannot be read),
+2. its line, and `end_line` when given, sit inside one hunk of the diff for that file, counted on the new side,
+3. its evidence, after collapsing whitespace, is quoted by those lines of the head file,
+4. its fields are not empty, its severity is known, its strings are under the length caps (nothing is truncated) and it does not repeat an earlier finding.
+
+At most 20 findings are kept. Every other finding is dropped and counted in `invalid_findings` of the execution. An answer that is not a JSON result with a `findings` list and a `summary` makes the review inconclusive with `invalid_output`.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `CODDY_REVIEW_AGENT_DEADLINE_SECS` | `600` | Time an agent task has to finish. The runner stops it at the deadline |
+| `CODDY_REVIEW_MAX_ATTEMPTS` | `3` | Most agent attempts per review for a failure that can pass |
+| `CODDY_REVIEW_RETRY_BACKOFF_SECS` | `30` | Wait before the second attempt. It doubles for each later one, at most 10 minutes |
+| `CODDY_REVIEW_RECONCILE_INTERVAL_SECS` | `5` | Seconds between passes that finish reviews |
 
 ## Runners and egress
 
@@ -121,7 +154,7 @@ Runners pull work, the backend never connects to them. The backend serves an int
 
 A claim takes a lease of `CODDY_TASK_LEASE_SECS`. A runner that stops heartbeating loses the task: another claim takes it after the lease expires, up to 3 attempts, and the first runner's late reports get `409 lease_lost`. A reported failure is final. A task past its deadline fails with `deadline_exceeded`.
 
-The runner runs the provider in its own process group with an empty environment, a timeout from the task deadline and a cap on output size, and kills the whole group on timeout or lease loss. The `fake` provider is the default (`CODDY_FAKE_BEHAVIOR` is `ok`, `slow` or `crash`, and a prompt id `fake-ok`, `fake-slow` or `fake-crash` overrides it per task). The `claude` provider is described below.
+The runner runs the provider in its own process group with an empty environment, a timeout from the task deadline and a cap on output size, and kills the whole group on timeout or lease loss. The `fake` provider is the default (`CODDY_FAKE_BEHAVIOR` is `ok`, `slow`, `crash`, `finder`, `finder-fabricated` or `finder-invalid`, and a prompt id `fake-<behavior>` overrides it per task). The three `finder` behaviors answer like the review agent without a credential: `finder` reports one finding quoted from the first added line of the snapshot, `finder-fabricated` adds an invented one, `finder-invalid` answers with text that is not JSON. With the default `ok` behavior every review ends as inconclusive, because its answer is not a review result. The `claude` provider is described below.
 
 All outbound traffic from a runner goes through `egress-proxy` (Squid), set with `HTTPS_PROXY`. It accepts only `CONNECT` to port 443 of the hosts in `proxy/allowlist.txt` (`api.anthropic.com`, `claude.ai`, `platform.claude.com`, one per line, exact names) and answers `403` to everything else: IP literals, private and link-local ranges, the Docker host, other containers, GitHub. Edit the file and restart the proxy to change the allowlist. Replicas default to 2, change them with `CODDY_RUNNER_REPLICAS`.
 
@@ -175,6 +208,8 @@ Running your own Coddy for your own repositories with your own `claude setup-tok
 | `CODDY_TASK_LEASE_SECS` | `60` | Lease of a claimed task. A runner that does not heartbeat within it loses the task |
 | `CODDY_RUNNER_REPLICAS` | `2` | Compose only: number of runner containers |
 
+The review variables are in the review pipeline section.
+
 Runner container variables (set by Compose):
 
 | Variable | Default | Purpose |
@@ -184,7 +219,7 @@ Runner container variables (set by Compose):
 | `CODDY_RUNNER_ID` | `HOSTNAME`, else `runner` | Name shown in the backend |
 | `CODDY_SNAPSHOT_DIR` | `/var/lib/coddy/snapshots` | Read-only snapshot root. Task paths outside it are refused |
 | `CODDY_RUNNER_PROVIDER` | `fake` | Provider adapter: `fake` or `claude` |
-| `CODDY_FAKE_BEHAVIOR` | `ok` | `ok`, `slow` or `crash` |
+| `CODDY_FAKE_BEHAVIOR` | `ok` | `ok`, `slow`, `crash`, `finder`, `finder-fabricated` or `finder-invalid` |
 | `CLAUDE_CODE_OAUTH_TOKEN` | none | Claude provider only. Token from `claude setup-token`. Set this or `ANTHROPIC_API_KEY`, not both |
 | `ANTHROPIC_API_KEY` | none | Claude provider only. Claude Console API key |
 | `CODDY_CLAUDE_MODEL` | the CLI default | Claude provider only. Model alias or name passed as `--model` |
@@ -208,4 +243,4 @@ The tests also need `git` and `sh` on the `PATH`.
 
 ## Status
 
-Early development. GitHub sign-in and repository selection work. The repository cache is tested against local remotes, not yet against github.com. Pull requests are polled and review jobs are queued, tested against a mock of the GitHub API, not yet against github.com. Review snapshots are built and tested against local repositories, but no job calls them yet. Runners, the runner API and the egress proxy work with a fake provider and are checked by `scripts/verify-isolation.sh`. The Claude Code provider is tested against a fake `claude` script and the real binary starts inside the runner, but no real review has run yet (it needs a credential). No reviews yet.
+Early development. GitHub sign-in and repository selection work. The repository cache is tested against local remotes, not yet against github.com. Pull requests are polled and reviewed, tested against a mock of the GitHub API, not yet against github.com. Review snapshots are built and tested against local repositories. Runners, the runner API and the egress proxy work with a fake provider and are checked by `scripts/verify-isolation.sh`. The Claude Code provider is tested against a fake `claude` script and the real binary starts inside the runner, but no real review has run yet (it needs a credential). Reviews run end to end in shadow mode with the fake provider and are stored in Postgres. No route reads them yet.
