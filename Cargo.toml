@@ -25,7 +25,12 @@ tracing = "0.1.44"
 wiremock = "0.6.5"
 tracing-subscriber = { version = "0.3.23", features = ["ansi", "env-filter", "fmt"] }
 
+repositories = { path = "crates/repositories" }
+repositories-github = { path = "crates/repositories-github" }
+repositories-http = { path = "crates/repositories-http" }
+repositories-postgres = { path = "crates/repositories-postgres" }
 jobs = { path = "crates/jobs" }
+jobs-postgres = { path = "crates/jobs-postgres" }
 health = { path = "crates/health" }
 health-http = { path = "crates/health-http" }
 health-postgres = { path = "crates/health-postgres" }
