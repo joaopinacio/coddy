@@ -120,7 +120,7 @@ async fn read_capped(
     }
 }
 
-fn describe(status: ExitStatus) -> String {
+pub fn describe(status: ExitStatus) -> String {
     use std::os::unix::process::ExitStatusExt;
 
     match (status.code(), status.signal()) {
@@ -130,7 +130,27 @@ fn describe(status: ExitStatus) -> String {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct Finished {
+    pub stdout: String,
+    pub stderr: String,
+    pub status: ExitStatus,
+}
+
 pub async fn run(spec: ProcessSpec, limits: &Limits) -> Result<Output, ProviderError> {
+    let finished = run_to_end(spec, limits).await?;
+    if finished.status.success() {
+        return Ok(Output(finished.stdout));
+    }
+    let detail = finished.stderr.trim();
+    Err(ProviderError::Crashed(if detail.is_empty() {
+        describe(finished.status)
+    } else {
+        format!("{}: {detail}", describe(finished.status))
+    }))
+}
+
+pub async fn run_to_end(spec: ProcessSpec, limits: &Limits) -> Result<Finished, ProviderError> {
     let mut command = Command::new(&spec.program);
     command
         .env_clear()
@@ -196,17 +216,13 @@ pub async fn run(spec: ProcessSpec, limits: &Limits) -> Result<Output, ProviderE
         });
     };
     let status = status.map_err(|error| ProviderError::Failed(format!("waiting: {error}")))?;
-    if !status.success() {
-        let detail = String::from_utf8_lossy(&stderr.into_bytes())
+    let stdout = String::from_utf8(stdout)
+        .map_err(|_| ProviderError::Failed("the provider wrote invalid UTF-8".to_owned()))?;
+    Ok(Finished {
+        stdout,
+        stderr: String::from_utf8_lossy(&stderr.into_bytes())
             .trim()
-            .to_owned();
-        return Err(ProviderError::Crashed(if detail.is_empty() {
-            describe(status)
-        } else {
-            format!("{}: {detail}", describe(status))
-        }));
-    }
-    String::from_utf8(stdout)
-        .map(Output)
-        .map_err(|_| ProviderError::Failed("the provider wrote invalid UTF-8".to_owned()))
+            .to_owned(),
+        status,
+    })
 }

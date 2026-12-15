@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use nix::sys::signal::kill;
 use nix::unistd::Pid;
-use provider::process::{ProcessSpec, run};
+use provider::process::{ProcessSpec, run, run_to_end};
 use provider::{Limits, Output, ProviderError};
 use tempfile::TempDir;
 
@@ -190,4 +190,30 @@ async fn without_stdin_the_child_sees_end_of_file() {
     let output = run(shell("cat; printf end"), &limits(5000, 1024)).await;
 
     assert_eq!(output, Ok(Output("end".to_owned())));
+}
+
+#[tokio::test]
+async fn run_to_end_keeps_stdout_and_stderr_when_the_child_fails() {
+    let finished = run_to_end(
+        shell("printf out; echo err >&2; exit 3"),
+        &limits(5000, 1024),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(finished.stdout, "out");
+    assert_eq!(finished.stderr, "err");
+    assert_eq!(finished.status.code(), Some(3));
+}
+
+#[tokio::test]
+async fn run_to_end_still_enforces_the_timeout_and_the_output_cap() {
+    let slow = run_to_end(shell("sleep 30"), &limits(300, 1024)).await;
+    let large = run_to_end(shell("yes aaaaaaaaaaaaaaaa"), &limits(30_000, 4096)).await;
+
+    assert_eq!(slow.unwrap_err(), ProviderError::Timeout);
+    assert_eq!(
+        large.unwrap_err(),
+        ProviderError::OutputTooLarge { limit: 4096 }
+    );
 }
