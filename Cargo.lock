@@ -433,6 +433,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "github-auth"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "thiserror",
+ "time",
+ "tokio",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
