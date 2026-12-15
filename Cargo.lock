@@ -61,6 +61,8 @@ dependencies = [
  "repositories-http",
  "repositories-postgres",
  "serde_json",
+ "snapshots",
+ "snapshots-git",
  "sqlx",
  "tempfile",
  "time",

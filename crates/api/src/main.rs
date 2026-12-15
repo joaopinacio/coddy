@@ -26,6 +26,13 @@ async fn main() -> anyhow::Result<()> {
         config.repo_cache_dir,
         config.git_timeout,
     )?);
+    let snapshots = api::snapshots(
+        cache.clone(),
+        config.snapshot_dir,
+        config.snapshot_limits,
+        config.git_timeout,
+    );
+    api::sweep_snapshots(&snapshots, config.snapshot_max_age).await;
     let registry = api::register_clone_job(JobRegistry::new(), cache);
     let registry = api::register_poll_job(
         registry,

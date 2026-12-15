@@ -10,4 +10,5 @@ mod health;
 mod pull_requests;
 mod repositories;
 mod shutdown;
+mod snapshots;
 mod support;

@@ -32,6 +32,8 @@ repositories.workspace = true
 repositories-github.workspace = true
 repositories-http.workspace = true
 repositories-postgres.workspace = true
+snapshots.workspace = true
+snapshots-git.workspace = true
 sqlx = { workspace = true, features = ["macros", "migrate"] }
 time.workspace = true
 tracing.workspace = true

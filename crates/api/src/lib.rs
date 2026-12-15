@@ -34,7 +34,7 @@ use pull_requests::poll::PollService;
 use pull_requests::tasks::POLL_JOB_KIND;
 use pull_requests_github::GithubPullRequestClient;
 use pull_requests_postgres::PgPullRequestStore;
-use repo_cache::domain::{AccessToken, TokenError};
+use repo_cache::domain::{AccessToken, RepoKey, TokenError};
 use repo_cache::ports::{RepoCache, TokenSource as CacheTokenSource};
 use repo_cache_git::{GitCacheConfig, GitRepoCache};
 use repositories::clone_task::{CLONE_JOB_KIND, CloneTask};
@@ -43,6 +43,9 @@ use repositories::ports::CloneScheduler;
 use repositories::service::RepositoryService;
 use repositories_github::GithubRepositoryClient;
 use repositories_postgres::PgRepositoryStore;
+use snapshots::domain::{Limits, Repository};
+use snapshots::ports::{RepositoryPaths, Snapshots};
+use snapshots_git::{GitSnapshots, GitSnapshotsConfig};
 use sqlx::PgPool;
 use time::OffsetDateTime;
 
@@ -116,6 +119,47 @@ pub fn repo_cache(
 ) -> anyhow::Result<GitRepoCache<CacheTokens>> {
     let config = GitCacheConfig::new(root, GITHUB_GIT_URL, git_timeout)?;
     Ok(GitRepoCache::new(config, CacheTokens::new(github)))
+}
+
+pub struct SnapshotPaths<C>(Arc<C>);
+
+impl<C> SnapshotPaths<C> {
+    pub fn new(cache: Arc<C>) -> Self {
+        Self(cache)
+    }
+}
+
+impl<C: RepoCache> RepositoryPaths for SnapshotPaths<C> {
+    fn git_dir(&self, repository: &Repository) -> Option<PathBuf> {
+        RepoKey::parse(repository.owner(), repository.name())
+            .ok()
+            .map(|key| self.0.path(&key))
+    }
+}
+
+pub fn snapshots<C: RepoCache>(
+    cache: Arc<C>,
+    root: PathBuf,
+    limits: Limits,
+    timeout: Duration,
+) -> GitSnapshots<SnapshotPaths<C>> {
+    GitSnapshots::new(
+        GitSnapshotsConfig::new(root, limits, timeout),
+        SnapshotPaths::new(cache),
+    )
+}
+
+pub async fn sweep_snapshots<S: Snapshots>(snapshots: &S, max_age: Duration) {
+    let cutoff = time::Duration::try_from(max_age)
+        .ok()
+        .and_then(|age| OffsetDateTime::now_utc().checked_sub(age));
+    let Some(cutoff) = cutoff else {
+        return;
+    };
+    match snapshots.sweep(cutoff).await {
+        Ok(removed) => tracing::info!(removed, "old snapshots swept"),
+        Err(error) => tracing::warn!(%error, "sweeping old snapshots failed"),
+    }
 }
 
 pub struct CloneJobs<Q>(Arc<Q>);
