@@ -167,7 +167,7 @@ async fn parses_the_rate_limit_headers_on_success_and_on_not_modified() {
     assert_eq!(response.rate_limit.remaining, Some(4999));
     assert_eq!(response.rate_limit.reset_at, Some(reset));
 
-    let Fetched::NotModified { rate_limit } = client
+    let Fetched::NotModified { rate_limit, .. } = client
         .get(
             &Resource::path("/same"),
             Some(&Etag::new("\"x\"".to_owned())),
@@ -179,4 +179,52 @@ async fn parses_the_rate_limit_headers_on_success_and_on_not_modified() {
     };
     assert_eq!(rate_limit.remaining, Some(4998));
     assert_eq!(rate_limit.reset_at, Some(reset));
+}
+
+#[tokio::test]
+async fn exposes_the_poll_interval_on_modified_and_not_modified_answers() {
+    let server = server().await;
+    Mock::given(method("GET"))
+        .and(path("/ok"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("x-poll-interval", "90")
+                .set_body_json(json!([])),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/same"))
+        .respond_with(ResponseTemplate::new(304).insert_header("x-poll-interval", "120"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/plain"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&server)
+        .await;
+    let client = client(&server, leak(FakeTokens::always("t")));
+
+    let Fetched::Modified(modified) = client.get(&Resource::path("/ok"), None).await.unwrap()
+    else {
+        panic!("expected a modified response");
+    };
+    let Fetched::NotModified { poll_interval, .. } = client
+        .get(
+            &Resource::path("/same"),
+            Some(&Etag::new("\"x\"".to_owned())),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected not modified");
+    };
+    let Fetched::Modified(plain) = client.get(&Resource::path("/plain"), None).await.unwrap()
+    else {
+        panic!("expected a modified response");
+    };
+
+    assert_eq!(modified.poll_interval, Some(time::Duration::seconds(90)));
+    assert_eq!(poll_interval, Some(time::Duration::seconds(120)));
+    assert_eq!(plain.poll_interval, None);
 }

@@ -45,6 +45,7 @@ impl GithubApi for FakeApi {
                 etag: None,
                 next: next.map(Resource::path),
                 rate_limit: RateLimit::default(),
+                poll_interval: None,
             })),
         }
     }

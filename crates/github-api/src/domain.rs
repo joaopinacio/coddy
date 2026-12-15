@@ -60,6 +60,7 @@ pub struct Response {
     pub etag: Option<Etag>,
     pub next: Option<Resource>,
     pub rate_limit: RateLimit,
+    pub poll_interval: Option<Duration>,
 }
 
 impl Response {
@@ -72,7 +73,10 @@ impl Response {
 #[derive(Debug, Clone)]
 pub enum Fetched {
     Modified(Response),
-    NotModified { rate_limit: RateLimit },
+    NotModified {
+        rate_limit: RateLimit,
+        poll_interval: Option<Duration>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

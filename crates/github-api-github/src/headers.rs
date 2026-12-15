@@ -40,3 +40,10 @@ pub fn next_link(headers: &HeaderMap) -> Option<Resource> {
                 .then(|| Resource::path(target))
         })
 }
+
+pub fn poll_interval(headers: &HeaderMap) -> Option<Duration> {
+    text(headers, "x-poll-interval")
+        .and_then(|value| value.trim().parse::<i64>().ok())
+        .filter(|seconds| *seconds >= 0)
+        .map(Duration::seconds)
+}

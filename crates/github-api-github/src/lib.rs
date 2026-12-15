@@ -64,8 +64,12 @@ impl<T: TokenSource> GithubApi for GithubClient<T> {
         let response = request.send().await.map_err(transport_error)?;
         let status = response.status();
         let rate_limit = headers::rate_limit(response.headers());
+        let poll_interval = headers::poll_interval(response.headers());
         if status == StatusCode::NOT_MODIFIED {
-            return Ok(Fetched::NotModified { rate_limit });
+            return Ok(Fetched::NotModified {
+                rate_limit,
+                poll_interval,
+            });
         }
         if status.is_success() {
             let etag = headers::etag(response.headers());
@@ -76,6 +80,7 @@ impl<T: TokenSource> GithubApi for GithubClient<T> {
                 etag,
                 next,
                 rate_limit,
+                poll_interval,
             }));
         }
         let retry_after = headers::retry_after(response.headers());
