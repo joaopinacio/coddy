@@ -5,9 +5,12 @@ RUN cargo build --release --locked -p api
 
 FROM debian:bookworm-slim
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
+    && apt-get install -y --no-install-recommends ca-certificates git \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --system --uid 10001 coddy
+    && useradd --system --uid 10001 coddy \
+    && mkdir -p /var/lib/coddy/repos \
+    && chown coddy:coddy /var/lib/coddy/repos
+ENV CODDY_REPO_CACHE_DIR=/var/lib/coddy/repos
 COPY --from=build /src/target/release/api /usr/local/bin/coddy-backend
 USER coddy
 EXPOSE 3000
