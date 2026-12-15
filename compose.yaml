@@ -30,7 +30,9 @@ services:
       - "127.0.0.1:3000:3000"
     volumes:
       - repo-cache:/var/lib/coddy/repos
+      - snapshots:/var/lib/coddy/snapshots
 
 volumes:
   db-data:
   repo-cache:
+  snapshots:
