@@ -1,0 +1,23 @@
+[package]
+name = "cursor-guard"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "cursor_guard"
+path = "src/lib.rs"
+
+[[bin]]
+name = "coddy-cursor-guard"
+path = "src/main.rs"
+
+[dependencies]
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

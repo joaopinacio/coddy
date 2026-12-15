@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      { "command": "/usr/local/bin/coddy-cursor-guard", "matcher": "*", "timeout": 10, "failClosed": true }
+    ],
+    "beforeReadFile": [
+      { "command": "/usr/local/bin/coddy-cursor-guard", "timeout": 10, "failClosed": true }
+    ],
+    "beforeShellExecution": [
+      { "command": "/usr/local/bin/coddy-cursor-guard", "matcher": "*", "timeout": 10, "failClosed": true }
+    ],
+    "beforeMCPExecution": [
+      { "command": "/usr/local/bin/coddy-cursor-guard", "timeout": 10, "failClosed": true }
+    ],
+    "subagentStart": [
+      { "command": "/usr/local/bin/coddy-cursor-guard", "timeout": 10, "failClosed": true }
+    ]
+  }
+}
