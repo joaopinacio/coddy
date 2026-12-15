@@ -43,6 +43,7 @@ repositories-http = { path = "crates/repositories-http" }
 repositories-postgres = { path = "crates/repositories-postgres" }
 jobs = { path = "crates/jobs" }
 jobs-postgres = { path = "crates/jobs-postgres" }
+finder-prompt = { path = "crates/finder-prompt" }
 health = { path = "crates/health" }
 health-http = { path = "crates/health-http" }
 health-postgres = { path = "crates/health-postgres" }
