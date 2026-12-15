@@ -5,6 +5,7 @@ use std::time::Duration;
 use anyhow::Context;
 use platform::auth::ApiToken;
 use platform::secrets::SecretKey;
+use reviews::domain::AgentProvider;
 use reviews::settings::ReviewSettings;
 use snapshots::domain::Limits;
 
@@ -156,6 +157,10 @@ fn review_settings(source: &impl Fn(&str) -> Option<String>) -> anyhow::Result<R
         Ok(time::Duration::seconds(value))
     };
     let mut settings = ReviewSettings::new(finder_prompt::PROMPT_ID);
+    if let Some(raw) = source("CODDY_REVIEW_PROVIDER").filter(|raw| !raw.trim().is_empty()) {
+        settings.provider = AgentProvider::parse(raw.trim())
+            .context("CODDY_REVIEW_PROVIDER must be claude or cursor")?;
+    }
     settings.agent_deadline = seconds(
         "CODDY_REVIEW_AGENT_DEADLINE_SECS",
         DEFAULT_REVIEW_AGENT_DEADLINE_SECS,
@@ -319,6 +324,45 @@ mod tests {
             let error = load(&values).err().expect("startup should fail");
 
             assert!(error.to_string().contains(key), "{key}={value}: {error}");
+        }
+    }
+
+    #[test]
+    fn the_review_provider_defaults_to_claude_and_can_be_cursor() {
+        let default = load(&values()).unwrap();
+        let mut cursor = values();
+        cursor.insert("CODDY_REVIEW_PROVIDER", " cursor ".to_owned());
+        let mut blank = values();
+        blank.insert("CODDY_REVIEW_PROVIDER", " ".to_owned());
+
+        assert_eq!(
+            default.review.provider,
+            reviews::domain::AgentProvider::Claude
+        );
+        assert_eq!(
+            load(&cursor).unwrap().review.provider,
+            reviews::domain::AgentProvider::Cursor
+        );
+        assert_eq!(
+            load(&blank).unwrap().review.provider,
+            reviews::domain::AgentProvider::Claude
+        );
+    }
+
+    #[test]
+    fn an_unknown_review_provider_stops_startup_and_names_the_choices() {
+        for value in ["gpt", "Claude", "claude,cursor", "fake"] {
+            let mut values = values();
+            values.insert("CODDY_REVIEW_PROVIDER", value.to_owned());
+
+            let error = load(&values).err().expect("startup should fail");
+
+            let text = format!("{error:#}");
+            assert!(text.contains("CODDY_REVIEW_PROVIDER"), "{value}: {text}");
+            assert!(
+                text.contains("claude") && text.contains("cursor"),
+                "{value}: {text}"
+            );
         }
     }
 

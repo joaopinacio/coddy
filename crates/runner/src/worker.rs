@@ -3,10 +3,11 @@ use std::path::PathBuf;
 use std::pin::pin;
 use std::time::Duration;
 
-use provider::{Invocation, Limits, Provider, ProviderError};
+use provider::{Invocation, Limits, ProviderError};
 use runner_protocol::{ClaimedTask, FailureKind};
 
 use crate::backend::{Backend, BackendError};
+use crate::providers::Providers;
 use crate::snapshot::{self, SnapshotError};
 
 const MIN_HEARTBEAT: Duration = Duration::from_millis(100);
@@ -18,25 +19,25 @@ enum Outcome {
     LeaseLost,
 }
 
-pub struct Runner<B, P> {
+pub struct Runner<B> {
     backend: B,
-    provider: P,
+    providers: Providers,
     snapshot_root: PathBuf,
     poll_interval: Duration,
     max_output_bytes: usize,
 }
 
-impl<B: Backend, P: Provider> Runner<B, P> {
+impl<B: Backend> Runner<B> {
     pub fn new(
         backend: B,
-        provider: P,
+        providers: Providers,
         snapshot_root: PathBuf,
         poll_interval: Duration,
         max_output_bytes: usize,
     ) -> Self {
         Self {
             backend,
-            provider,
+            providers,
             snapshot_root,
             poll_interval,
             max_output_bytes,
@@ -45,10 +46,11 @@ impl<B: Backend, P: Provider> Runner<B, P> {
 
     pub async fn run(&self, shutdown: impl Future<Output = ()>) {
         let mut shutdown = pin!(shutdown);
+        let served = self.providers.names();
         loop {
             let claimed = tokio::select! {
                 () = &mut shutdown => return,
-                claimed = self.backend.claim() => claimed,
+                claimed = self.backend.claim(&served) => claimed,
             };
             match claimed {
                 Ok(Some(task)) => {
@@ -115,7 +117,7 @@ impl<B: Backend, P: Provider> Runner<B, P> {
         let beat = Duration::from_secs(task.lease_secs)
             .div_f64(3.0)
             .max(MIN_HEARTBEAT);
-        let mut provider = pin!(self.provider.run(&invocation, &limits));
+        let mut provider = pin!(self.providers.run(task.provider, &invocation, &limits));
         let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + beat, beat);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {

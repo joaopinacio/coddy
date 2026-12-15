@@ -32,6 +32,7 @@ agent-tasks-http = { path = "crates/agent-tasks-http" }
 agent-tasks-postgres = { path = "crates/agent-tasks-postgres" }
 provider = { path = "crates/provider" }
 provider-claude = { path = "crates/provider-claude" }
+provider-cursor = { path = "crates/provider-cursor" }
 provider-fake = { path = "crates/provider-fake" }
 runner = { path = "crates/runner" }
 runner-protocol = { path = "crates/runner-protocol" }
@@ -60,6 +61,7 @@ pull-requests-http = { path = "crates/pull-requests-http" }
 pull-requests-postgres = { path = "crates/pull-requests-postgres" }
 reviews = { path = "crates/reviews" }
 reviews-claude = { path = "crates/reviews-claude" }
+reviews-cursor = { path = "crates/reviews-cursor" }
 reviews-fs = { path = "crates/reviews-fs" }
 reviews-http = { path = "crates/reviews-http" }
 reviews-postgres = { path = "crates/reviews-postgres" }

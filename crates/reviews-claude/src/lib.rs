@@ -1,4 +1,5 @@
 use provider_claude::envelope;
+use reviews::domain::AgentProvider;
 use reviews::domain::Usage;
 use reviews::ports::{AgentReport, OutputError, OutputParser};
 use reviews::validate::{FinderOutput, RawFinding};
@@ -39,7 +40,7 @@ fn unusable(text: impl Into<String>) -> OutputError {
     OutputError(text.into())
 }
 
-fn finder_output(structured: &Value) -> Result<FinderOutput, OutputError> {
+pub fn finder_output(structured: &Value) -> Result<FinderOutput, OutputError> {
     let object = structured
         .as_object()
         .ok_or_else(|| unusable("the structured output is not an object"))?;
@@ -67,7 +68,7 @@ fn finder_output(structured: &Value) -> Result<FinderOutput, OutputError> {
 }
 
 impl OutputParser for ClaudeOutputParser {
-    fn parse(&self, output: &str) -> Result<AgentReport, OutputError> {
+    fn parse(&self, _provider: AgentProvider, output: &str) -> Result<AgentReport, OutputError> {
         let completion = envelope::parse(output).map_err(|error| unusable(error.to_string()))?;
         let structured = completion
             .structured_output

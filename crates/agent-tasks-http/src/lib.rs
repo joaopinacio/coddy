@@ -2,7 +2,7 @@ mod error;
 
 use std::sync::Arc;
 
-use agent_tasks::domain::{Failure, FailureReason, Lease, Output, RunnerId, TaskId};
+use agent_tasks::domain::{Failure, FailureReason, Lease, Output, RunnerId, TaskId, TaskProvider};
 use agent_tasks::ports::{Clock, TaskStore};
 use agent_tasks::service::TaskService;
 use axum::extract::{DefaultBodyLimit, Path, State};
@@ -11,7 +11,7 @@ use axum::routing::post;
 use axum::{Json, Router};
 use runner_protocol::{
     CLAIM_PATH, ClaimRequest, ClaimedTask, FAILURE_PATH, FailureKind, FailureRequest,
-    HEARTBEAT_PATH, HeartbeatRequest, RESULT_PATH, ResultRequest,
+    HEARTBEAT_PATH, HeartbeatRequest, ProviderName, RESULT_PATH, ResultRequest,
 };
 
 use crate::error::ApiError;
@@ -28,6 +28,20 @@ pub fn router<S: TaskStore, C: Clock>(service: Arc<TaskService<S, C>>) -> Router
         .with_state(service)
 }
 
+fn task_provider(name: &ProviderName) -> TaskProvider {
+    match name {
+        ProviderName::Claude => TaskProvider::Claude,
+        ProviderName::Cursor => TaskProvider::Cursor,
+    }
+}
+
+fn provider_name(provider: TaskProvider) -> ProviderName {
+    match provider {
+        TaskProvider::Claude => ProviderName::Claude,
+        TaskProvider::Cursor => ProviderName::Cursor,
+    }
+}
+
 fn lease(id: i64, attempt: u32) -> Lease {
     Lease {
         id: TaskId(id),
@@ -40,7 +54,10 @@ async fn claim<S: TaskStore, C: Clock>(
     Json(request): Json<ClaimRequest>,
 ) -> Result<Result<Json<ClaimedTask>, StatusCode>, ApiError> {
     let runner = RunnerId::parse(&request.runner_id)?;
-    let Some(claimed) = service.claim(&runner).await? else {
+    let mut providers: Vec<TaskProvider> = request.providers.iter().map(task_provider).collect();
+    providers.sort();
+    providers.dedup();
+    let Some(claimed) = service.claim(&runner, &providers).await? else {
         return Ok(Err(StatusCode::NO_CONTENT));
     };
     let remaining = (claimed.deadline - service.now()).whole_seconds().max(0);
@@ -53,6 +70,7 @@ async fn claim<S: TaskStore, C: Clock>(
             .to_string_lossy()
             .into_owned(),
         prompt_id: claimed.prompt_id.as_str().to_owned(),
+        provider: provider_name(claimed.provider),
         deadline: claimed.deadline,
         timeout_secs: u64::try_from(remaining).unwrap_or(0),
         lease_secs: u64::try_from(service.lease().whole_seconds()).unwrap_or(0),

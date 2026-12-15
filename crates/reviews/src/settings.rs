@@ -2,11 +2,13 @@ use std::num::NonZeroU32;
 
 use time::Duration;
 
+use crate::domain::AgentProvider;
 use crate::validate::Caps;
 
 #[derive(Debug, Clone)]
 pub struct ReviewSettings {
     pub prompt_id: String,
+    pub provider: AgentProvider,
     pub agent_deadline: Duration,
     pub max_attempts: NonZeroU32,
     pub retry_base: Duration,
@@ -20,6 +22,7 @@ impl ReviewSettings {
     pub fn new(prompt_id: impl Into<String>) -> Self {
         Self {
             prompt_id: prompt_id.into(),
+            provider: AgentProvider::default(),
             agent_deadline: Duration::minutes(10),
             max_attempts: NonZeroU32::new(3).unwrap_or(NonZeroU32::MIN),
             retry_base: Duration::seconds(30),

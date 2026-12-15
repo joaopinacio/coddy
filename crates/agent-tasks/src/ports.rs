@@ -2,7 +2,9 @@ use std::future::Future;
 
 use time::{Duration, OffsetDateTime};
 
-use crate::domain::{Claimed, Enqueued, Failure, Lease, NewTask, Output, RunnerId, Task, TaskId};
+use crate::domain::{
+    Claimed, Enqueued, Failure, Lease, NewTask, Output, RunnerId, Task, TaskId, TaskProvider,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum TaskError {
@@ -26,6 +28,7 @@ pub trait TaskStore: Send + Sync + 'static {
     fn claim(
         &self,
         runner: &RunnerId,
+        providers: &[TaskProvider],
         now: OffsetDateTime,
         lease: Duration,
     ) -> impl Future<Output = Result<Option<Claimed>, TaskError>> + Send;

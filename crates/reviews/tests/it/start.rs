@@ -1,4 +1,4 @@
-use reviews::domain::{AgentFailure, InconclusiveReason, ReviewId, ReviewStatus};
+use reviews::domain::{AgentFailure, AgentProvider, InconclusiveReason, ReviewId, ReviewStatus};
 use reviews::start::Started;
 
 use crate::support::{FakeCache, FakeSnapshots, PROMPT, SNAPSHOT_PATH, World, request, sha};
@@ -225,4 +225,25 @@ async fn a_failed_task_submit_leaves_the_review_queued_and_a_retry_completes_it(
     assert_eq!(started, Started::Launched(ReviewId(1)));
     assert_eq!(world.agents.jobs().len(), 1);
     let _ = AgentFailure::Timeout;
+}
+
+#[tokio::test]
+async fn the_task_is_queued_for_the_configured_provider_and_defaults_to_claude() {
+    let default = World::new();
+    let mut cursor = World::new();
+    cursor.settings.provider = AgentProvider::Cursor;
+
+    default
+        .starter()
+        .start(&request(1, 'a'), false)
+        .await
+        .unwrap();
+    cursor
+        .starter()
+        .start(&request(1, 'a'), false)
+        .await
+        .unwrap();
+
+    assert_eq!(default.agents.jobs()[0].provider, AgentProvider::Claude);
+    assert_eq!(cursor.agents.jobs()[0].provider, AgentProvider::Cursor);
 }

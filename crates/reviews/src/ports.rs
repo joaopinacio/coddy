@@ -4,9 +4,9 @@ use std::future::Future;
 use time::OffsetDateTime;
 
 use crate::domain::{
-    AgentFailure, ExecutionId, Finding, InconclusiveReason, Opened, PullNumber, RepositoryId,
-    RepositoryRef, ReviewDetail, ReviewError, ReviewHead, ReviewId, ReviewQuery, ReviewRequest,
-    ReviewSummary, RoundId, Sha, SnapshotSpec, TaskRef, Usage,
+    AgentFailure, AgentProvider, ExecutionId, Finding, InconclusiveReason, Opened, PullNumber,
+    RepositoryId, RepositoryRef, ReviewDetail, ReviewError, ReviewHead, ReviewId, ReviewQuery,
+    ReviewRequest, ReviewSummary, RoundId, Sha, SnapshotSpec, TaskRef, Usage,
 };
 use crate::validate::{FinderOutput, Material};
 
@@ -236,13 +236,17 @@ pub struct AgentJob {
     pub key: String,
     pub snapshot_path: String,
     pub prompt_id: String,
+    pub provider: AgentProvider,
     pub deadline: OffsetDateTime,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaskStatus {
     Pending,
-    Succeeded(String),
+    Succeeded {
+        output: String,
+        provider: AgentProvider,
+    },
     Failed {
         failure: AgentFailure,
         message: String,
@@ -293,7 +297,7 @@ pub struct AgentReport {
 pub struct OutputError(pub String);
 
 pub trait OutputParser: Send + Sync + 'static {
-    fn parse(&self, output: &str) -> Result<AgentReport, OutputError>;
+    fn parse(&self, provider: AgentProvider, output: &str) -> Result<AgentReport, OutputError>;
 }
 
 pub trait Clock: Send + Sync + 'static {

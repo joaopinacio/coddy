@@ -1,3 +1,4 @@
+use reviews::domain::AgentProvider;
 use reviews::ports::{AgentReport, OutputParser};
 use reviews::validate::Caps;
 use reviews_claude::ClaudeOutputParser;
@@ -38,7 +39,7 @@ fn envelope(structured: Value) -> String {
 }
 
 fn parse(text: &str) -> Result<AgentReport, reviews::ports::OutputError> {
-    ClaudeOutputParser.parse(text)
+    ClaudeOutputParser.parse(AgentProvider::Claude, text)
 }
 
 #[test]

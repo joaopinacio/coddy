@@ -1,4 +1,4 @@
-use crate::domain::{AgentFailure, InconclusiveReason, ReviewError};
+use crate::domain::{AgentFailure, AgentProvider, InconclusiveReason, ReviewError};
 use crate::ports::{
     AgentError, AgentJob, AgentReport, AgentTasks, Clock, Completion, DueRetry, FailedExecution,
     NewExecution, OutputParser, ReviewJobs, ReviewWriter, RunningExecution, SnapshotCleanup,
@@ -97,7 +97,9 @@ where
             };
             let settled = match status {
                 TaskStatus::Pending => continue,
-                TaskStatus::Succeeded(output) => self.finish(&execution, &output).await,
+                TaskStatus::Succeeded { output, provider } => {
+                    self.finish(&execution, provider, &output).await
+                }
                 TaskStatus::Failed { failure, message } => {
                     self.fail(&execution, failure, Some(message)).await
                 }
@@ -124,9 +126,10 @@ where
     async fn finish(
         &self,
         execution: &RunningExecution,
+        provider: AgentProvider,
         output: &str,
     ) -> Result<Settled, ReviewError> {
-        let parsed = match self.parser.parse(output) {
+        let parsed = match self.parser.parse(provider, output) {
             Ok(parsed) => parsed,
             Err(error) => {
                 return self
@@ -235,6 +238,7 @@ where
             key: ReviewSettings::job_key(retry.review, retry.next_attempt),
             snapshot_path: retry.snapshot_path.clone(),
             prompt_id: self.settings.prompt_id.clone(),
+            provider: self.settings.provider,
             deadline: now + self.settings.agent_deadline,
         };
         let task = self

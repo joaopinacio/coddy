@@ -2,7 +2,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use agent_tasks::domain::{
-    DedupKey, Failure, FailureReason, NewTask, PromptId, RunnerId, SnapshotPath, TaskId, TaskState,
+    DedupKey, Failure, FailureReason, NewTask, PromptId, RunnerId, SnapshotPath, TaskId,
+    TaskProvider, TaskState,
 };
 use api::PgTaskService;
 use axum::Router;
@@ -11,9 +12,9 @@ use axum::http::{Method, Request, StatusCode};
 use platform::auth::ApiToken;
 use provider::{Invocation, Limits, Output, Provider, ProviderError};
 use provider_fake::{Behavior, FakeProvider};
-use runner::Runner;
 use runner::config::RunnerToken;
 use runner::http_backend::HttpBackend;
+use runner::{ProviderName, Providers, Runner};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tempfile::TempDir;
@@ -58,14 +59,28 @@ impl Harness {
     }
 
     async fn enqueue(&self, key: &str, prompt: &str, deadline_secs: i64) -> TaskId {
+        self.enqueue_for(key, prompt, deadline_secs, TaskProvider::Claude)
+            .await
+    }
+
+    async fn enqueue_for(
+        &self,
+        key: &str,
+        prompt: &str,
+        deadline_secs: i64,
+        provider: TaskProvider,
+    ) -> TaskId {
         let path = self.snapshot(&format!("snap-{key}"));
         self.tasks
-            .enqueue(NewTask::new(
-                DedupKey::new(key),
-                SnapshotPath::parse(&path).unwrap(),
-                PromptId::parse(prompt).unwrap(),
-                OffsetDateTime::now_utc() + time::Duration::seconds(deadline_secs),
-            ))
+            .enqueue(
+                NewTask::new(
+                    DedupKey::new(key),
+                    SnapshotPath::parse(&path).unwrap(),
+                    PromptId::parse(prompt).unwrap(),
+                    OffsetDateTime::now_utc() + time::Duration::seconds(deadline_secs),
+                )
+                .with_provider(provider),
+            )
             .await
             .unwrap()
             .id()
@@ -86,12 +101,7 @@ impl Harness {
         format!("http://{address}")
     }
 
-    fn runner<P: Provider>(
-        &self,
-        url: &str,
-        name: &str,
-        provider: P,
-    ) -> Arc<Runner<HttpBackend, P>> {
+    fn runner<P: Provider>(&self, url: &str, name: &str, provider: P) -> Arc<Runner<HttpBackend>> {
         let backend = HttpBackend::new(
             url.to_owned(),
             RunnerToken::parse(RUNNER_TOKEN).unwrap(),
@@ -100,7 +110,7 @@ impl Harness {
         .unwrap();
         Arc::new(Runner::new(
             backend,
-            provider,
+            Providers::single(ProviderName::Claude, provider),
             self.root(),
             Duration::from_millis(50),
             4096,
@@ -108,7 +118,7 @@ impl Harness {
     }
 }
 
-fn spawn_runner<P: Provider>(runner: &Arc<Runner<HttpBackend, P>>) -> tokio::task::JoinHandle<()> {
+fn spawn_runner(runner: &Arc<Runner<HttpBackend>>) -> tokio::task::JoinHandle<()> {
     let runner = Arc::clone(runner);
     tokio::spawn(async move { runner.run(std::future::pending()).await })
 }
@@ -242,6 +252,78 @@ async fn the_runner_token_cannot_call_the_user_api_and_the_user_token_cannot_cal
     assert_eq!(user_on_runner, StatusCode::UNAUTHORIZED);
     assert_eq!(runner_on_runner, StatusCode::NO_CONTENT);
     assert_eq!(runner_route_on_user, StatusCode::NOT_FOUND);
+}
+
+async fn claim_as(harness: &Harness, runner: &str, providers: Value) -> (StatusCode, Value) {
+    call(
+        &harness.router,
+        "/runner/v1/claims",
+        Some(RUNNER_TOKEN),
+        json!({"runner_id": runner, "providers": providers}),
+    )
+    .await
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_claim_over_http_only_returns_tasks_of_the_providers_the_runner_serves(pool: PgPool) {
+    let harness = Harness::new(pool, Duration::from_secs(60));
+    let claude = harness.enqueue("for-claude", "finder", 3600).await;
+    let cursor = harness
+        .enqueue_for("for-cursor", "finder", 3600, TaskProvider::Cursor)
+        .await;
+
+    let (nothing, _) = claim_as(&harness, "idle", json!([])).await;
+    let (cursor_status, cursor_claim) =
+        claim_as(&harness, "cursor-runner", json!(["cursor"])).await;
+    let (cursor_again, _) = claim_as(&harness, "cursor-runner", json!(["cursor"])).await;
+    let (claude_status, claude_claim) =
+        claim_as(&harness, "claude-runner", json!(["claude"])).await;
+
+    assert_eq!(nothing, StatusCode::NO_CONTENT);
+    assert_eq!(cursor_status, StatusCode::OK);
+    assert_eq!(cursor_claim["id"], cursor.0);
+    assert_eq!(cursor_claim["provider"], "cursor");
+    assert_eq!(cursor_again, StatusCode::NO_CONTENT);
+    assert_eq!(claude_status, StatusCode::OK);
+    assert_eq!(claude_claim["id"], claude.0);
+    assert_eq!(claude_claim["provider"], "claude");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_claim_without_providers_from_an_older_runner_gets_claude_tasks_only(pool: PgPool) {
+    let harness = Harness::new(pool, Duration::from_secs(60));
+    harness
+        .enqueue_for("for-cursor", "finder", 3600, TaskProvider::Cursor)
+        .await;
+
+    let (before, _) = call(
+        &harness.router,
+        "/runner/v1/claims",
+        Some(RUNNER_TOKEN),
+        json!({"runner_id": "old"}),
+    )
+    .await;
+    harness.enqueue("for-claude", "finder", 3600).await;
+    let (after, claimed) = call(
+        &harness.router,
+        "/runner/v1/claims",
+        Some(RUNNER_TOKEN),
+        json!({"runner_id": "old"}),
+    )
+    .await;
+
+    assert_eq!(before, StatusCode::NO_CONTENT);
+    assert_eq!(after, StatusCode::OK);
+    assert_eq!(claimed["provider"], "claude");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn an_unknown_provider_in_a_claim_is_a_client_error(pool: PgPool) {
+    let harness = Harness::new(pool, Duration::from_secs(60));
+
+    let (status, _) = claim_as(&harness, "runner-a", json!(["gpt"])).await;
+
+    assert!(status.is_client_error(), "{status}");
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -480,7 +562,7 @@ async fn a_task_whose_runner_died_is_reclaimed_and_finished_by_another(pool: PgP
     let id = harness.enqueue("one", "finder", 3600).await;
     let dead = harness
         .tasks
-        .claim(&RunnerId::parse("dead-runner").unwrap())
+        .claim(&RunnerId::parse("dead-runner").unwrap(), &TaskProvider::ALL)
         .await
         .unwrap()
         .unwrap();
@@ -551,7 +633,7 @@ async fn a_wrong_runner_token_never_gets_a_task(pool: PgPool) {
     .unwrap();
     let runner = Arc::new(Runner::new(
         backend,
-        Sleepy(Duration::ZERO),
+        Providers::single(ProviderName::Claude, Sleepy(Duration::ZERO)),
         harness.root(),
         Duration::from_millis(50),
         4096,

@@ -10,9 +10,22 @@ pub fn task_path(template: &str, id: i64) -> String {
     template.replace("{id}", &id.to_string())
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderName {
+    Claude,
+    Cursor,
+}
+
+fn claude_only() -> Vec<ProviderName> {
+    vec![ProviderName::Claude]
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ClaimRequest {
     pub runner_id: String,
+    #[serde(default = "claude_only")]
+    pub providers: Vec<ProviderName>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -21,6 +34,7 @@ pub struct ClaimedTask {
     pub attempt: u32,
     pub snapshot_path: String,
     pub prompt_id: String,
+    pub provider: ProviderName,
     #[serde(with = "time::serde::rfc3339")]
     pub deadline: OffsetDateTime,
     pub timeout_secs: u64,
@@ -62,7 +76,7 @@ mod tests {
     use serde_json::json;
     use time::macros::datetime;
 
-    use super::{ClaimedTask, FailureKind, FailureRequest, task_path};
+    use super::{ClaimRequest, ClaimedTask, FailureKind, FailureRequest, ProviderName, task_path};
 
     #[test]
     fn a_claimed_task_has_a_stable_json_shape() {
@@ -71,6 +85,7 @@ mod tests {
             attempt: 2,
             snapshot_path: "/var/lib/coddy/snapshots/a".to_owned(),
             prompt_id: "finder".to_owned(),
+            provider: ProviderName::Cursor,
             deadline: datetime!(2026-01-02 03:04:05 UTC),
             timeout_secs: 90,
             lease_secs: 60,
@@ -83,10 +98,41 @@ mod tests {
                 "attempt": 2,
                 "snapshot_path": "/var/lib/coddy/snapshots/a",
                 "prompt_id": "finder",
+                "provider": "cursor",
                 "deadline": "2026-01-02T03:04:05Z",
                 "timeout_secs": 90,
                 "lease_secs": 60
             })
+        );
+    }
+
+    #[test]
+    fn a_claim_lists_the_providers_the_runner_serves() {
+        let request = ClaimRequest {
+            runner_id: "r1".to_owned(),
+            providers: vec![ProviderName::Claude, ProviderName::Cursor],
+        };
+
+        assert_eq!(
+            serde_json::to_value(&request).unwrap(),
+            json!({"runner_id": "r1", "providers": ["claude", "cursor"]})
+        );
+    }
+
+    #[test]
+    fn a_claim_without_providers_from_an_older_runner_means_claude_only() {
+        let parsed: ClaimRequest = serde_json::from_value(json!({"runner_id": "r1"})).unwrap();
+
+        assert_eq!(parsed.providers, vec![ProviderName::Claude]);
+    }
+
+    #[test]
+    fn an_unknown_provider_name_is_refused() {
+        assert!(
+            serde_json::from_value::<ClaimRequest>(
+                json!({"runner_id": "r1", "providers": ["gpt"]})
+            )
+            .is_err()
         );
     }
 

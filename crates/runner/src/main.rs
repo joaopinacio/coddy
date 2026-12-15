@@ -1,10 +1,35 @@
 use anyhow::Context;
-use provider_claude::{ClaudeProvider, PromptRegistry};
+use provider_claude::ClaudeProvider;
+use provider_cursor::CursorProvider;
 use provider_fake::FakeProvider;
-use runner::Runner;
 use runner::config::{Config, ProviderChoice};
 use runner::http_backend::HttpBackend;
+use runner::{ProviderName, Providers, Runner};
 use tokio::signal::unix::{SignalKind, signal};
+
+fn providers(choice: ProviderChoice) -> Providers {
+    match choice {
+        ProviderChoice::Fake(behavior) => {
+            Providers::single(ProviderName::Claude, FakeProvider::new(behavior))
+        }
+        ProviderChoice::Real { claude, cursor } => {
+            let mut providers = Providers::new();
+            if let Some(config) = claude {
+                providers = providers.with(
+                    ProviderName::Claude,
+                    ClaudeProvider::new(*config, provider_claude::PromptRegistry::bundled()),
+                );
+            }
+            if let Some(config) = cursor {
+                providers = providers.with(
+                    ProviderName::Cursor,
+                    CursorProvider::new(*config, provider_cursor::PromptRegistry::bundled()),
+                );
+            }
+            providers
+        }
+    }
+}
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -25,31 +50,20 @@ async fn main() -> anyhow::Result<()> {
             _ = interrupt.recv() => {}
         }
     };
-    tracing::info!(runner = %config.runner_id, "runner started");
-    match config.provider {
-        ProviderChoice::Fake(behavior) => {
-            Runner::new(
-                backend,
-                FakeProvider::new(behavior),
-                config.snapshot_dir,
-                config.poll_interval,
-                config.max_output_bytes,
-            )
-            .run(shutdown)
-            .await;
-        }
-        ProviderChoice::Claude(claude) => {
-            tracing::info!("using the claude provider");
-            Runner::new(
-                backend,
-                ClaudeProvider::new(claude, PromptRegistry::bundled()),
-                config.snapshot_dir,
-                config.poll_interval,
-                config.max_output_bytes,
-            )
-            .run(shutdown)
-            .await;
-        }
-    }
+    let providers = providers(config.provider);
+    tracing::info!(
+        runner = %config.runner_id,
+        providers = ?providers.names(),
+        "runner started"
+    );
+    Runner::new(
+        backend,
+        providers,
+        config.snapshot_dir,
+        config.poll_interval,
+        config.max_output_bytes,
+    )
+    .run(shutdown)
+    .await;
     Ok(())
 }

@@ -102,6 +102,29 @@ impl SnapshotPath {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum TaskProvider {
+    Claude,
+    Cursor,
+}
+
+impl TaskProvider {
+    pub const ALL: [Self; 2] = [Self::Claude, Self::Cursor];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Cursor => "cursor",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|provider| provider.as_str() == value)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Output(String);
 
@@ -191,6 +214,7 @@ pub struct NewTask {
     pub dedup_key: DedupKey,
     pub snapshot_path: SnapshotPath,
     pub prompt_id: PromptId,
+    pub provider: TaskProvider,
     pub deadline: OffsetDateTime,
     pub max_attempts: NonZeroU32,
 }
@@ -206,9 +230,16 @@ impl NewTask {
             dedup_key,
             snapshot_path,
             prompt_id,
+            provider: TaskProvider::Claude,
             deadline,
             max_attempts: DEFAULT_MAX_ATTEMPTS,
         }
+    }
+
+    #[must_use]
+    pub fn with_provider(mut self, provider: TaskProvider) -> Self {
+        self.provider = provider;
+        self
     }
 
     #[must_use]
@@ -243,6 +274,7 @@ pub struct Claimed {
     pub lease: Lease,
     pub snapshot_path: SnapshotPath,
     pub prompt_id: PromptId,
+    pub provider: TaskProvider,
     pub deadline: OffsetDateTime,
     pub max_attempts: NonZeroU32,
 }
@@ -266,6 +298,7 @@ pub struct Task {
     pub dedup_key: DedupKey,
     pub snapshot_path: SnapshotPath,
     pub prompt_id: PromptId,
+    pub provider: TaskProvider,
     pub deadline: OffsetDateTime,
     pub attempt: u32,
     pub max_attempts: NonZeroU32,
@@ -274,7 +307,17 @@ pub struct Task {
 
 #[cfg(test)]
 mod tests {
-    use super::{Failure, FailureReason, Output, PromptId, RunnerId, SnapshotPath};
+    use super::{Failure, FailureReason, Output, PromptId, RunnerId, SnapshotPath, TaskProvider};
+
+    #[test]
+    fn providers_round_trip_through_their_names_and_unknown_names_are_refused() {
+        for provider in TaskProvider::ALL {
+            assert_eq!(TaskProvider::parse(provider.as_str()), Some(provider));
+        }
+        assert_eq!(TaskProvider::parse("fake"), None);
+        assert_eq!(TaskProvider::parse("Claude"), None);
+        assert_eq!(TaskProvider::parse(""), None);
+    }
 
     #[test]
     fn snapshot_paths_must_be_absolute_and_free_of_dot_parts() {

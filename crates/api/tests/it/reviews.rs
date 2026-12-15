@@ -11,6 +11,7 @@ use jobs::handler::{HandlerError, JobHandler, JobRegistry};
 use jobs::retry::Backoff;
 use jobs::worker::WorkerConfig;
 use platform::auth::ApiToken;
+use provider::{Invocation, Limits as Limits_, Output, Provider, ProviderError};
 use provider_fake::{Behavior, FakeProvider};
 use pull_requests::domain::RepositoryRef;
 use pull_requests::ports::PollScheduler;
@@ -28,9 +29,9 @@ use reviews::domain::{
 };
 use reviews::ports::ReviewStore;
 use reviews::settings::ReviewSettings;
-use runner::Runner;
 use runner::config::RunnerToken;
 use runner::http_backend::HttpBackend;
+use runner::{ProviderName, Providers, Runner};
 use serde_json::{Value, json};
 use snapshots::domain::Limits;
 use sqlx::PgPool;
@@ -172,6 +173,7 @@ struct Pipeline {
 
 struct Options {
     behavior: Behavior,
+    runner: RunnerKind,
     limits: Limits,
     extra_files: usize,
     settings: fn(&mut ReviewSettings),
@@ -181,9 +183,51 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             behavior: Behavior::Finder,
+            runner: RunnerKind::Claude,
             limits: Limits::default(),
             extra_files: 0,
             settings: |_| {},
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum RunnerKind {
+    Claude,
+    Cursor,
+}
+
+struct CursorShaped(FakeProvider);
+
+impl Provider for CursorShaped {
+    fn run(
+        &self,
+        invocation: &Invocation,
+        limits: &Limits_,
+    ) -> impl std::future::Future<Output = Result<Output, ProviderError>> + Send {
+        let inner = self.0.run(invocation, limits);
+        async move {
+            let Output(text) = inner.await?;
+            let envelope: Value = serde_json::from_str(&text)
+                .map_err(|error| ProviderError::Malformed(error.to_string()))?;
+            let answer = envelope
+                .get("structured_output")
+                .map(Value::to_string)
+                .ok_or_else(|| ProviderError::Malformed("no structured output".to_owned()))?;
+            Ok(Output(
+                json!({
+                    "type": "result",
+                    "subtype": "success",
+                    "is_error": false,
+                    "duration_ms": 777,
+                    "duration_api_ms": 700,
+                    "result": answer,
+                    "session_id": "s",
+                    "request_id": "r",
+                    "usage": {"inputTokens": 50, "outputTokens": 60, "cacheReadTokens": 70, "cacheWriteTokens": 80}
+                })
+                .to_string(),
+            ))
         }
     }
 }
@@ -295,7 +339,15 @@ impl Pipeline {
         .unwrap();
         let runner = Arc::new(Runner::new(
             backend,
-            FakeProvider::new(options.behavior),
+            match options.runner {
+                RunnerKind::Claude => {
+                    Providers::single(ProviderName::Claude, FakeProvider::new(options.behavior))
+                }
+                RunnerKind::Cursor => Providers::single(
+                    ProviderName::Cursor,
+                    CursorShaped(FakeProvider::new(options.behavior)),
+                ),
+            },
             std::path::absolute(snapshot_dir.path()).unwrap(),
             Duration::from_millis(30),
             1024 * 1024,
@@ -790,4 +842,76 @@ async fn a_cache_that_stays_down_keeps_the_review_queued_until_the_last_attempt_
     assert!(after.rounds.is_empty());
     handler.handle(&claimed(payload, 1)).await.unwrap();
     assert_eq!(store.list(&ReviewQuery::latest(10)).await.unwrap().len(), 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_review_set_to_cursor_runs_on_a_cursor_runner_and_is_stored_like_any_other(pool: PgPool) {
+    let mut pipeline = Pipeline::start(
+        pool,
+        Options {
+            runner: RunnerKind::Cursor,
+            settings: |settings| settings.provider = reviews::domain::AgentProvider::Cursor,
+            ..Options::default()
+        },
+    )
+    .await;
+    let head = pipeline.remote.commit(HEAD_LIB, "head");
+    let base = pipeline.remote.base.clone();
+    pipeline.serve_pulls(json!([pull(1, &base, &head)])).await;
+
+    pipeline.poll().await;
+    let detail = pipeline.only_review().await;
+
+    assert_eq!(detail.review.status, ReviewStatus::Completed);
+    let round = &detail.rounds[0];
+    assert_eq!(round.findings.len(), 1);
+    assert_eq!(round.findings[0].line, 2);
+    assert_eq!(round.findings[0].evidence, "a + b");
+    let execution = &round.executions[0];
+    assert_eq!(execution.state, ExecutionState::Succeeded);
+    assert_eq!(execution.usage.input_tokens, 50);
+    assert_eq!(execution.usage.cache_creation_input_tokens, 80);
+    assert_eq!(execution.model, None);
+    let provider: String = sqlx::query_scalar("SELECT provider FROM agent_tasks")
+        .fetch_one(&pipeline.app.pool)
+        .await
+        .unwrap();
+    assert_eq!(provider, "cursor");
+    pipeline.settle_snapshots().await;
+    pipeline.stop().await;
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_claude_only_runner_never_takes_a_review_set_to_cursor(pool: PgPool) {
+    let mut pipeline = Pipeline::start(
+        pool,
+        Options {
+            runner: RunnerKind::Claude,
+            settings: |settings| settings.provider = reviews::domain::AgentProvider::Cursor,
+            ..Options::default()
+        },
+    )
+    .await;
+    let head = pipeline.remote.commit(HEAD_LIB, "head");
+    let base = pipeline.remote.base.clone();
+    pipeline.serve_pulls(json!([pull(1, &base, &head)])).await;
+
+    pipeline.poll().await;
+    pipeline.wait_for_reviews(1).await;
+    eventually("the task to be queued", || async {
+        pipeline.task_count().await == 1
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+
+    let state: String = sqlx::query_scalar("SELECT state FROM agent_tasks")
+        .fetch_one(&pipeline.app.pool)
+        .await
+        .unwrap();
+    assert_eq!(state, "queued");
+    assert_eq!(
+        pipeline.reviews().await[0].review.status,
+        ReviewStatus::Running
+    );
+    pipeline.stop().await;
 }

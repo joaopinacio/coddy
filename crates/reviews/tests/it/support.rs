@@ -2,9 +2,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use reviews::domain::{
-    AgentFailure, Branch, ExecutionId, Finding, InconclusiveReason, Opened, PullNumber,
-    RepositoryRef, Review, ReviewError, ReviewId, ReviewRequest, ReviewStatus, RoundId, Sha,
-    SnapshotSpec, TaskRef, Usage,
+    AgentFailure, AgentProvider, Branch, ExecutionId, Finding, InconclusiveReason, Opened,
+    PullNumber, RepositoryRef, Review, ReviewError, ReviewId, ReviewRequest, ReviewStatus, RoundId,
+    Sha, SnapshotSpec, TaskRef, Usage,
 };
 use reviews::ports::{
     AgentError, AgentJob, AgentReport, AgentTasks, CacheFailure, Clock, CommitCache, Completion,
@@ -694,23 +694,32 @@ pub fn fabricated_finding() -> RawFinding {
 }
 
 #[derive(Clone)]
-pub struct FakeParser(pub Arc<Mutex<Vec<RawFinding>>>);
+pub struct FakeParser {
+    pub findings: Arc<Mutex<Vec<RawFinding>>>,
+    pub seen: Arc<Mutex<Vec<AgentProvider>>>,
+}
 
-impl FakeParser {
-    pub fn with(findings: Vec<RawFinding>) -> Self {
-        Self(Arc::new(Mutex::new(findings)))
+pub fn succeeded(output: &str) -> TaskStatus {
+    succeeded_by(output, AgentProvider::Claude)
+}
+
+pub fn succeeded_by(output: &str, provider: AgentProvider) -> TaskStatus {
+    TaskStatus::Succeeded {
+        output: output.to_owned(),
+        provider,
     }
 }
 
 impl OutputParser for FakeParser {
-    fn parse(&self, output: &str) -> Result<AgentReport, OutputError> {
+    fn parse(&self, provider: AgentProvider, output: &str) -> Result<AgentReport, OutputError> {
+        guard(&self.seen).push(provider);
         if output != "ok" {
             return Err(OutputError(format!("cannot read {output:?}")));
         }
         Ok(AgentReport {
             output: FinderOutput {
                 summary: "adds a query".to_owned(),
-                findings: guard(&self.0).clone(),
+                findings: guard(&self.findings).clone(),
                 malformed: 0,
             },
             usage: Usage {
@@ -747,6 +756,7 @@ pub struct World {
     pub jobs: FakeJobs,
     pub clock: TestClock,
     pub settings: ReviewSettings,
+    pub parsed: Arc<Mutex<Vec<AgentProvider>>>,
 }
 
 impl World {
@@ -764,6 +774,7 @@ impl World {
             jobs: FakeJobs::default(),
             clock: TestClock::new(),
             settings: ReviewSettings::new(PROMPT),
+            parsed: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -784,7 +795,10 @@ impl World {
                 writer: self.store.clone(),
                 agents: self.agents.clone(),
                 reader: self.reader.clone(),
-                parser: FakeParser::with(findings),
+                parser: FakeParser {
+                    findings: Arc::new(Mutex::new(findings)),
+                    seen: self.parsed.clone(),
+                },
                 snapshots: self.snapshots.clone(),
                 jobs: self.jobs.clone(),
             },

@@ -48,6 +48,7 @@ impl TryFrom<PgRow> for StoredTask {
             dedup_key: DedupKey::new(row.try_get::<String, _>("dedup_key")?),
             snapshot_path: SnapshotPath::parse(&row.try_get::<String, _>("snapshot_path")?)?,
             prompt_id: PromptId::parse(&row.try_get::<String, _>("prompt_id")?)?,
+            provider: crate::provider_of(&row.try_get::<String, _>("provider")?)?,
             deadline: row.try_get("deadline")?,
             attempt: u32::try_from(attempt).context("negative attempt")?,
             max_attempts: u32::try_from(max_attempts)

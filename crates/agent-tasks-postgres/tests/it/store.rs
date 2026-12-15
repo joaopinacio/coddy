@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use agent_tasks::domain::{
     Claimed, DedupKey, Enqueued, Failure, FailureReason, NewTask, Output, PromptId, RunnerId,
-    SnapshotPath, TaskId, TaskState,
+    SnapshotPath, TaskId, TaskProvider, TaskState,
 };
 use agent_tasks::ports::{TaskError, TaskStore};
 use agent_tasks_postgres::PgTaskStore;
@@ -36,7 +36,10 @@ async fn enqueue(store: &PgTaskStore, new: NewTask) -> TaskId {
 }
 
 async fn claim(store: &PgTaskStore, who: &str, now: OffsetDateTime) -> Option<Claimed> {
-    store.claim(&runner(who), now, lease()).await.unwrap()
+    store
+        .claim(&runner(who), &TaskProvider::ALL, now, lease())
+        .await
+        .unwrap()
 }
 
 async fn state(store: &PgTaskStore, id: TaskId) -> TaskState {
@@ -103,7 +106,11 @@ async fn two_runners_never_claim_the_same_task(pool: PgPool) {
         runners.spawn(async move {
             let who = runner(&format!("runner-{index}"));
             let mut mine = Vec::new();
-            while let Some(claimed) = store.claim(&who, t0(), lease()).await.unwrap() {
+            while let Some(claimed) = store
+                .claim(&who, &TaskProvider::ALL, t0(), lease())
+                .await
+                .unwrap()
+            {
                 mine.push(claimed.lease.id);
             }
             mine
@@ -276,4 +283,170 @@ async fn a_running_task_cannot_heartbeat_past_its_deadline(pool: PgPool) {
 
     assert!(matches!(beat, Err(TaskError::LeaseLost)));
     assert_eq!(expired, 1);
+}
+
+async fn claim_for(store: &PgTaskStore, who: &str, providers: &[TaskProvider]) -> Option<Claimed> {
+    store
+        .claim(&runner(who), providers, t0(), lease())
+        .await
+        .unwrap()
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn two_runners_with_different_providers_each_claim_only_their_own_tasks(pool: PgPool) {
+    let store = PgTaskStore::new(pool);
+    let claude_task = enqueue(&store, task("for-claude")).await;
+    let cursor_task = enqueue(
+        &store,
+        task("for-cursor").with_provider(TaskProvider::Cursor),
+    )
+    .await;
+
+    let cursor_runner = claim_for(&store, "cursor-runner", &[TaskProvider::Cursor])
+        .await
+        .unwrap();
+    let claude_runner = claim_for(&store, "claude-runner", &[TaskProvider::Claude])
+        .await
+        .unwrap();
+
+    assert_eq!(cursor_runner.lease.id, cursor_task);
+    assert_eq!(cursor_runner.provider, TaskProvider::Cursor);
+    assert_eq!(claude_runner.lease.id, claude_task);
+    assert_eq!(claude_runner.provider, TaskProvider::Claude);
+    assert!(
+        claim_for(&store, "cursor-runner", &[TaskProvider::Cursor])
+            .await
+            .is_none()
+    );
+    assert!(
+        claim_for(&store, "claude-runner", &[TaskProvider::Claude])
+            .await
+            .is_none()
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_runner_never_takes_a_provider_it_does_not_serve_even_when_alone(pool: PgPool) {
+    let store = PgTaskStore::new(pool);
+    let id = enqueue(
+        &store,
+        task("for-cursor").with_provider(TaskProvider::Cursor),
+    )
+    .await;
+
+    let by_claude = claim_for(&store, "claude-runner", &[TaskProvider::Claude]).await;
+    let by_nobody = claim_for(&store, "idle-runner", &[]).await;
+
+    assert!(by_claude.is_none());
+    assert!(by_nobody.is_none());
+    assert_eq!(state(&store, id).await, TaskState::Queued);
+    let both = claim_for(&store, "both", &TaskProvider::ALL).await.unwrap();
+    assert_eq!(both.lease.id, id);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn an_expired_lease_is_only_reclaimed_by_a_runner_that_serves_the_provider(pool: PgPool) {
+    let store = PgTaskStore::new(pool);
+    let id = enqueue(
+        &store,
+        task("for-cursor").with_provider(TaskProvider::Cursor),
+    )
+    .await;
+    claim_for(&store, "cursor-a", &[TaskProvider::Cursor])
+        .await
+        .unwrap();
+    let later = t0() + lease();
+
+    let wrong = store
+        .claim(&runner("claude-b"), &[TaskProvider::Claude], later, lease())
+        .await
+        .unwrap();
+    let right = store
+        .claim(&runner("cursor-b"), &[TaskProvider::Cursor], later, lease())
+        .await
+        .unwrap();
+
+    assert!(wrong.is_none());
+    assert_eq!(right.unwrap().lease.id, id);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn the_provider_is_stored_and_read_back_with_the_task(pool: PgPool) {
+    let store = PgTaskStore::new(pool);
+    let id = enqueue(
+        &store,
+        task("for-cursor").with_provider(TaskProvider::Cursor),
+    )
+    .await;
+
+    let found = store.find(id).await.unwrap().unwrap();
+
+    assert_eq!(found.provider, TaskProvider::Cursor);
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_existing_task_row_without_a_provider_migrates_to_claude(pool: PgPool) {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "sql"))
+        .collect();
+    files.sort();
+    let (before, after): (Vec<_>, Vec<_>) = files
+        .into_iter()
+        .partition(|path| !path.to_string_lossy().contains("0007_agent_task_provider"));
+    for file in &before {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(std::fs::read_to_string(file).unwrap()))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO agent_tasks (dedup_key, snapshot_path, prompt_id, deadline, state, max_attempts) \
+         VALUES ('legacy', '/var/lib/coddy/snapshots/a+b+aa+bb', 'finder', now() + interval '1 hour', 'queued', 3)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(after.len(), 1, "the provider migration must exist");
+
+    sqlx::raw_sql(sqlx::AssertSqlSafe(
+        std::fs::read_to_string(&after[0]).unwrap(),
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let provider: String =
+        sqlx::query_scalar("SELECT provider FROM agent_tasks WHERE dedup_key = 'legacy'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(provider, "claude");
+    let store = PgTaskStore::new(pool);
+    let now = OffsetDateTime::now_utc();
+    let claimed = store
+        .claim(
+            &runner("claude-runner"),
+            &[TaskProvider::Claude],
+            now,
+            lease(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.provider, TaskProvider::Claude);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn the_database_refuses_an_unknown_provider(pool: PgPool) {
+    let result = sqlx::query(
+        "INSERT INTO agent_tasks (dedup_key, snapshot_path, prompt_id, provider, deadline, state, max_attempts) \
+         VALUES ('bad', '/x', 'finder', 'gpt', now(), 'queued', 3)",
+    )
+    .execute(&pool)
+    .await;
+
+    assert!(result.is_err());
 }

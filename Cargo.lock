@@ -106,6 +106,7 @@ dependencies = [
  "repositories-postgres",
  "reviews",
  "reviews-claude",
+ "reviews-cursor",
  "reviews-fs",
  "reviews-http",
  "reviews-postgres",
@@ -433,6 +434,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "46e5308b8efe0682b61acf9a49226e64aadfad52dfe9d6e21566550b0bc3ae13"
 dependencies = [
  "cmov",
+]
+
+[[package]]
+name = "cursor-guard"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -1579,6 +1588,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "provider-cursor"
+version = "0.0.0"
+dependencies = [
+ "finder-prompt",
+ "provider",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "provider-fake"
 version = "0.0.0"
 dependencies = [
@@ -1906,6 +1928,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "reviews-cursor"
+version = "0.0.0"
+dependencies = [
+ "finder-prompt",
+ "provider-cursor",
+ "reviews",
+ "reviews-claude",
+ "serde_json",
+]
+
+[[package]]
 name = "reviews-fs"
 version = "0.0.0"
 dependencies = [
@@ -1961,6 +1994,7 @@ dependencies = [
  "anyhow",
  "provider",
  "provider-claude",
+ "provider-cursor",
  "provider-fake",
  "reqwest",
  "runner-protocol",

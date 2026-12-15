@@ -1,6 +1,8 @@
 use time::Duration;
 
-use crate::domain::{Claimed, Enqueued, Failure, Lease, NewTask, Output, RunnerId, Task, TaskId};
+use crate::domain::{
+    Claimed, Enqueued, Failure, Lease, NewTask, Output, RunnerId, Task, TaskId, TaskProvider,
+};
 use crate::ports::{Clock, TaskError, TaskStore};
 
 pub struct TaskService<S, C> {
@@ -34,10 +36,14 @@ impl<S: TaskStore, C: Clock> TaskService<S, C> {
         self.store.enqueue(task, now).await
     }
 
-    pub async fn claim(&self, runner: &RunnerId) -> Result<Option<Claimed>, TaskError> {
+    pub async fn claim(
+        &self,
+        runner: &RunnerId,
+        providers: &[TaskProvider],
+    ) -> Result<Option<Claimed>, TaskError> {
         let now = self.clock.now();
         self.store.expire_overdue(now).await?;
-        self.store.claim(runner, now, self.lease).await
+        self.store.claim(runner, providers, now, self.lease).await
     }
 
     pub async fn heartbeat(&self, lease: Lease) -> Result<(), TaskError> {

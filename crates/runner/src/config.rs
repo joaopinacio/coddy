@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use provider_claude::ClaudeConfig;
+use provider_cursor::CursorConfig;
 use provider_fake::Behavior;
 
 pub const DEFAULT_SNAPSHOT_DIR: &str = "/var/lib/coddy/snapshots";
@@ -38,7 +39,83 @@ impl fmt::Debug for RunnerToken {
 #[derive(Debug, Clone)]
 pub enum ProviderChoice {
     Fake(Behavior),
-    Claude(ClaudeConfig),
+    Real {
+        claude: Option<Box<ClaudeConfig>>,
+        cursor: Option<Box<CursorConfig>>,
+    },
+}
+
+const CLAUDE_CREDENTIAL_KEYS: [&str; 2] = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"];
+
+fn present(source: &impl Fn(&str) -> Option<String>, key: &str) -> bool {
+    source(key).is_some_and(|value| !value.trim().is_empty())
+}
+
+fn provider_choice(source: &impl Fn(&str) -> Option<String>) -> anyhow::Result<ProviderChoice> {
+    let Some(raw) = source("CODDY_RUNNER_PROVIDER") else {
+        return fake_choice(source);
+    };
+    let mut names: Vec<&str> = Vec::new();
+    for name in raw.split(',').map(str::trim) {
+        anyhow::ensure!(
+            !name.is_empty(),
+            "CODDY_RUNNER_PROVIDER must not have an empty entry"
+        );
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    if names == ["fake"] {
+        return fake_choice(source);
+    }
+    if names == ["auto"] {
+        names.clear();
+        if CLAUDE_CREDENTIAL_KEYS
+            .iter()
+            .any(|key| present(source, key))
+        {
+            names.push("claude");
+        }
+        if present(source, "CODDY_CURSOR_AUTH_FILE") {
+            names.push("cursor");
+        }
+        anyhow::ensure!(
+            !names.is_empty(),
+            "CODDY_RUNNER_PROVIDER=auto found no credential: set CLAUDE_CODE_OAUTH_TOKEN or CODDY_CURSOR_AUTH_FILE"
+        );
+    }
+    let mut claude = None;
+    let mut cursor = None;
+    for name in names {
+        match name {
+            "claude" => {
+                claude = Some(Box::new(
+                    ClaudeConfig::from_source(source)
+                        .context("CODDY_RUNNER_PROVIDER=claude is not usable")?,
+                ));
+            }
+            "cursor" => {
+                cursor = Some(Box::new(
+                    CursorConfig::from_source(source)
+                        .context("CODDY_RUNNER_PROVIDER=cursor is not usable")?,
+                ));
+            }
+            _ => anyhow::bail!(
+                "CODDY_RUNNER_PROVIDER must be fake, auto, or a comma-separated list of claude and cursor"
+            ),
+        }
+    }
+    Ok(ProviderChoice::Real { claude, cursor })
+}
+
+fn fake_choice(source: &impl Fn(&str) -> Option<String>) -> anyhow::Result<ProviderChoice> {
+    let behavior = match source("CODDY_FAKE_BEHAVIOR") {
+        None => Behavior::Ok,
+        Some(raw) => Behavior::parse(raw.trim()).context(
+            "CODDY_FAKE_BEHAVIOR must be ok, slow, crash, finder, finder-fabricated or finder-invalid",
+        )?,
+    };
+    Ok(ProviderChoice::Fake(behavior))
 }
 
 #[derive(Debug)]
@@ -82,21 +159,7 @@ impl Config {
             snapshot_dir.is_absolute(),
             "CODDY_SNAPSHOT_DIR must be an absolute path"
         );
-        let provider = match source("CODDY_RUNNER_PROVIDER").as_deref() {
-            None | Some("fake") => {
-                let behavior = match source("CODDY_FAKE_BEHAVIOR") {
-                    None => Behavior::Ok,
-                    Some(raw) => Behavior::parse(raw.trim())
-                        .context("CODDY_FAKE_BEHAVIOR must be ok, slow, crash, finder, finder-fabricated or finder-invalid")?,
-                };
-                ProviderChoice::Fake(behavior)
-            }
-            Some("claude") => ProviderChoice::Claude(
-                ClaudeConfig::from_source(&source)
-                    .context("CODDY_RUNNER_PROVIDER=claude is not usable")?,
-            ),
-            Some(_) => anyhow::bail!("CODDY_RUNNER_PROVIDER must be fake or claude"),
-        };
+        let provider = provider_choice(&source)?;
         Ok(Self {
             backend_url,
             token: RunnerToken::parse(&required("CODDY_RUNNER_TOKEN")?)
@@ -181,6 +244,13 @@ mod tests {
             ("CODDY_RUNNER_MAX_OUTPUT_BYTES", "lots"),
             ("CODDY_RUNNER_PROVIDER", "claude"),
             ("CODDY_RUNNER_PROVIDER", "gpt"),
+            ("CODDY_RUNNER_PROVIDER", "claude,gpt"),
+            ("CODDY_RUNNER_PROVIDER", "claude,"),
+            ("CODDY_RUNNER_PROVIDER", ","),
+            ("CODDY_RUNNER_PROVIDER", "fake,claude"),
+            ("CODDY_RUNNER_PROVIDER", "auto,claude"),
+            ("CODDY_RUNNER_PROVIDER", "cursor"),
+            ("CODDY_RUNNER_PROVIDER", "auto"),
             ("CODDY_FAKE_BEHAVIOR", "explode"),
         ] {
             let mut values = values();
@@ -215,7 +285,13 @@ mod tests {
             let config = load(&values).unwrap();
 
             assert!(
-                matches!(config.provider, ProviderChoice::Claude(_)),
+                matches!(
+                    config.provider,
+                    ProviderChoice::Real {
+                        claude: Some(_),
+                        cursor: None
+                    }
+                ),
                 "{key}"
             );
         }
@@ -259,7 +335,11 @@ mod tests {
 
         let config = load(&values).unwrap();
 
-        let ProviderChoice::Claude(claude) = config.provider else {
+        let ProviderChoice::Real {
+            claude: Some(claude),
+            ..
+        } = config.provider
+        else {
             panic!("expected the claude provider");
         };
         let debug = format!("{claude:?}");
@@ -317,5 +397,144 @@ mod tests {
         let config = load(&values()).unwrap();
 
         assert!(!format!("{config:?}").contains(TOKEN));
+    }
+
+    const FUTURE_JWT: &str = "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiJURVNUT05MWSIsImV4cCI6NDEwMjQ0NDgwMH0.c2lnc2lnc2ln";
+
+    fn auth_file(dir: &tempfile::TempDir, access: &str) -> String {
+        let path = dir.path().join("auth.json");
+        std::fs::write(
+            &path,
+            format!(r#"{{"accessToken":"{access}","refreshToken":"{access}"}}"#),
+        )
+        .unwrap();
+        path.to_str().unwrap().to_owned()
+    }
+
+    fn real(config: &Config) -> (bool, bool) {
+        match &config.provider {
+            ProviderChoice::Real { claude, cursor } => (claude.is_some(), cursor.is_some()),
+            ProviderChoice::Fake(_) => (false, false),
+        }
+    }
+
+    #[test]
+    fn the_cursor_provider_starts_with_a_valid_sign_in_file() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut values = values();
+        values.insert("CODDY_RUNNER_PROVIDER", "cursor".to_owned());
+        values.insert("CODDY_CURSOR_AUTH_FILE", auth_file(&dir, FUTURE_JWT));
+
+        let config = load(&values).unwrap();
+
+        assert_eq!(real(&config), (false, true));
+        assert!(!format!("{config:?}").contains(FUTURE_JWT));
+    }
+
+    #[test]
+    fn a_list_serves_both_providers_and_repeats_collapse() {
+        let dir = tempfile::TempDir::new().unwrap();
+        for list in ["claude,cursor", " cursor , claude ", "claude,cursor,claude"] {
+            let mut values = values();
+            values.insert("CODDY_RUNNER_PROVIDER", list.to_owned());
+            values.insert("CLAUDE_CODE_OAUTH_TOKEN", OAUTH.to_owned());
+            values.insert("CODDY_CURSOR_AUTH_FILE", auth_file(&dir, FUTURE_JWT));
+
+            let config = load(&values).unwrap();
+
+            assert_eq!(real(&config), (true, true), "{list:?}");
+        }
+    }
+
+    #[test]
+    fn auto_serves_exactly_the_providers_whose_credential_is_present() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = auth_file(&dir, FUTURE_JWT);
+        type Case = (&'static str, Vec<(&'static str, String)>, (bool, bool));
+        let cases: [Case; 3] = [
+            (
+                "claude only",
+                vec![("CLAUDE_CODE_OAUTH_TOKEN", OAUTH.to_owned())],
+                (true, false),
+            ),
+            (
+                "cursor only",
+                vec![("CODDY_CURSOR_AUTH_FILE", file.clone())],
+                (false, true),
+            ),
+            (
+                "both",
+                vec![
+                    ("CLAUDE_CODE_OAUTH_TOKEN", OAUTH.to_owned()),
+                    ("CODDY_CURSOR_AUTH_FILE", file),
+                ],
+                (true, true),
+            ),
+        ];
+        for (name, extra, expected) in cases {
+            let mut values = values();
+            values.insert("CODDY_RUNNER_PROVIDER", "auto".to_owned());
+            values.extend(extra);
+
+            let config = load(&values).unwrap();
+
+            assert_eq!(real(&config), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn auto_with_blank_credentials_finds_nothing_and_says_what_to_set() {
+        let mut values = values();
+        values.insert("CODDY_RUNNER_PROVIDER", "auto".to_owned());
+        values.insert("CLAUDE_CODE_OAUTH_TOKEN", " ".to_owned());
+        values.insert("CODDY_CURSOR_AUTH_FILE", String::new());
+
+        let error = load(&values).expect_err("startup should fail");
+
+        let text = format!("{error:#}");
+        assert!(text.contains("CLAUDE_CODE_OAUTH_TOKEN"), "{text}");
+        assert!(text.contains("CODDY_CURSOR_AUTH_FILE"), "{text}");
+    }
+
+    #[test]
+    fn the_cursor_provider_without_a_file_or_with_an_expired_one_refuses_to_start() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let expired = "eyJhbGciOiJub25lIn0.eyJleHAiOjF9.c2ln";
+        let mut missing = values();
+        missing.insert("CODDY_RUNNER_PROVIDER", "cursor".to_owned());
+        let mut stale = missing.clone();
+        stale.insert("CODDY_CURSOR_AUTH_FILE", auth_file(&dir, expired));
+        let mut gone = missing.clone();
+        gone.insert(
+            "CODDY_CURSOR_AUTH_FILE",
+            dir.path().join("nope.json").to_str().unwrap().to_owned(),
+        );
+
+        for (name, values, needle) in [
+            ("unset", missing, "CODDY_CURSOR_AUTH_FILE"),
+            ("expired", stale, "expired"),
+            ("absent", gone, "does not exist"),
+        ] {
+            let error = load(&values).expect_err("startup should fail");
+
+            let text = format!("{error:#}");
+            assert!(
+                text.contains("CODDY_RUNNER_PROVIDER=cursor"),
+                "{name}: {text}"
+            );
+            assert!(text.contains(needle), "{name}: {text}");
+            assert!(!text.contains(expired), "{name}: {text}");
+        }
+    }
+
+    #[test]
+    fn the_fake_provider_ignores_the_cursor_sign_in_too() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut values = values();
+        values.insert("CODDY_CURSOR_AUTH_FILE", auth_file(&dir, FUTURE_JWT));
+
+        let config = load(&values).unwrap();
+
+        assert!(matches!(config.provider, ProviderChoice::Fake(_)));
     }
 }

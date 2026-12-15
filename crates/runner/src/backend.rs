@@ -1,6 +1,6 @@
 use std::future::Future;
 
-use runner_protocol::{ClaimedTask, FailureKind};
+use runner_protocol::{ClaimedTask, FailureKind, ProviderName};
 
 #[derive(Debug, thiserror::Error)]
 pub enum BackendError {
@@ -13,7 +13,10 @@ pub enum BackendError {
 }
 
 pub trait Backend: Send + Sync + 'static {
-    fn claim(&self) -> impl Future<Output = Result<Option<ClaimedTask>, BackendError>> + Send;
+    fn claim(
+        &self,
+        providers: &[ProviderName],
+    ) -> impl Future<Output = Result<Option<ClaimedTask>, BackendError>> + Send;
 
     fn heartbeat(
         &self,

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use agent_tasks::domain::{
-    DedupKey, FailureReason, NewTask, PromptId, SnapshotPath, TaskId, TaskState,
+    DedupKey, FailureReason, NewTask, PromptId, SnapshotPath, TaskId, TaskProvider, TaskState,
 };
 use agent_tasks::ports::TaskError;
 use jobs::domain::ClaimedJob;
@@ -17,8 +17,8 @@ use pull_requests::tasks::{REVIEW_JOB_KIND, ReviewTask, review_dedup_key};
 use repo_cache::domain::{CacheError, CommitSha as CacheSha, RepoKey};
 use repo_cache::ports::RepoCache;
 use reviews::domain::{
-    AgentFailure, Branch, PullNumber, RepositoryRef, ReviewError, ReviewRequest, SnapshotSpec,
-    TaskRef,
+    AgentFailure, AgentProvider, Branch, PullNumber, RepositoryRef, ReviewError, ReviewRequest,
+    SnapshotSpec, TaskRef,
 };
 use reviews::ports::{
     AgentError, AgentJob, AgentTasks, CacheFailure, Clock, CommitCache, PreparedSnapshot,
@@ -27,6 +27,8 @@ use reviews::ports::{
 };
 use reviews::reconcile::ReviewReconciler;
 use reviews::start::{ReviewStarter, Started};
+use reviews_claude::ClaudeOutputParser;
+use reviews_cursor::CursorOutputParser;
 use snapshots::domain::{
     CommitSha as SnapshotSha, Repository, Snapshot, SnapshotError, SnapshotId, SnapshotRequest,
 };
@@ -170,6 +172,20 @@ fn agent_failure(reason: FailureReason) -> AgentFailure {
     }
 }
 
+fn task_provider(provider: AgentProvider) -> TaskProvider {
+    match provider {
+        AgentProvider::Claude => TaskProvider::Claude,
+        AgentProvider::Cursor => TaskProvider::Cursor,
+    }
+}
+
+fn agent_provider(provider: TaskProvider) -> AgentProvider {
+    match provider {
+        TaskProvider::Claude => AgentProvider::Claude,
+        TaskProvider::Cursor => AgentProvider::Cursor,
+    }
+}
+
 fn agent_error(error: TaskError) -> AgentError {
     match error {
         TaskError::DeadlinePassed => AgentError::DeadlinePassed,
@@ -187,18 +203,24 @@ impl AgentTasks for ReviewTasks {
             SnapshotPath::parse(&job.snapshot_path).map_err(invalid)?,
             PromptId::parse(&job.prompt_id).map_err(invalid)?,
             job.deadline,
-        );
+        )
+        .with_provider(task_provider(job.provider));
         let enqueued = self.0.enqueue(task).await.map_err(agent_error)?;
         Ok(TaskRef(enqueued.id().0))
     }
 
     async fn status(&self, task: TaskRef) -> Result<TaskStatus, AgentError> {
         let found = self.0.find(TaskId(task.0)).await.map_err(agent_error)?;
-        Ok(match found.map(|task| task.state) {
-            None => TaskStatus::Missing,
-            Some(TaskState::Queued | TaskState::Running { .. }) => TaskStatus::Pending,
-            Some(TaskState::Succeeded { output }) => TaskStatus::Succeeded(output.into_string()),
-            Some(TaskState::Failed(failure)) => TaskStatus::Failed {
+        let Some(found) = found else {
+            return Ok(TaskStatus::Missing);
+        };
+        Ok(match found.state {
+            TaskState::Queued | TaskState::Running { .. } => TaskStatus::Pending,
+            TaskState::Succeeded { output } => TaskStatus::Succeeded {
+                output: output.into_string(),
+                provider: agent_provider(found.provider),
+            },
+            TaskState::Failed(failure) => TaskStatus::Failed {
                 failure: agent_failure(failure.reason),
                 message: failure.message,
             },
@@ -330,6 +352,25 @@ pub async fn run_review_reconciler<W, A, R, P, S, J>(
             > 0
         {
             tracing::info!(?report, "reconciled reviews");
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ProviderOutputParser {
+    claude: ClaudeOutputParser,
+    cursor: CursorOutputParser,
+}
+
+impl reviews::ports::OutputParser for ProviderOutputParser {
+    fn parse(
+        &self,
+        provider: AgentProvider,
+        output: &str,
+    ) -> Result<reviews::ports::AgentReport, reviews::ports::OutputError> {
+        match provider {
+            AgentProvider::Claude => self.claude.parse(provider, output),
+            AgentProvider::Cursor => self.cursor.parse(provider, output),
         }
     }
 }

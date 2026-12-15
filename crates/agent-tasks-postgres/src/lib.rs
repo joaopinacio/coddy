@@ -4,7 +4,7 @@ use std::num::NonZeroU32;
 
 use agent_tasks::domain::{
     Claimed, Enqueued, Failure, FailureReason, Lease, NewTask, Output, PromptId, RunnerId,
-    SnapshotPath, Task, TaskId,
+    SnapshotPath, Task, TaskId, TaskProvider,
 };
 use agent_tasks::ports::{TaskError, TaskStore};
 use anyhow::Context;
@@ -40,6 +40,10 @@ fn lease_held(rows_affected: u64) -> Result<(), TaskError> {
     }
 }
 
+pub(crate) fn provider_of(value: &str) -> anyhow::Result<TaskProvider> {
+    TaskProvider::parse(value).with_context(|| format!("unknown task provider {value:?}"))
+}
+
 fn claimed(row: &PgRow) -> anyhow::Result<Claimed> {
     let attempt: i32 = row.try_get("attempt")?;
     let max_attempts: i32 = row.try_get("max_attempts")?;
@@ -50,6 +54,7 @@ fn claimed(row: &PgRow) -> anyhow::Result<Claimed> {
         },
         snapshot_path: SnapshotPath::parse(&row.try_get::<String, _>("snapshot_path")?)?,
         prompt_id: PromptId::parse(&row.try_get::<String, _>("prompt_id")?)?,
+        provider: provider_of(&row.try_get::<String, _>("provider")?)?,
         deadline: row.try_get("deadline")?,
         max_attempts: u32::try_from(max_attempts)
             .ok()
@@ -70,8 +75,8 @@ impl TaskStore for PgTaskStore {
             .map_err(|error| unexpected(error, "encode snapshot path"))?;
         let inserted: Option<i64> = sqlx::query_scalar(
             "INSERT INTO agent_tasks \
-                 (dedup_key, snapshot_path, prompt_id, deadline, state, max_attempts, created_at, updated_at) \
-             VALUES ($1, $2, $3, $4, 'queued', $5, $6, $6) \
+                 (dedup_key, snapshot_path, prompt_id, provider, deadline, state, max_attempts, created_at, updated_at) \
+             VALUES ($1, $2, $3, $7, $4, 'queued', $5, $6, $6) \
              ON CONFLICT (dedup_key) DO NOTHING \
              RETURNING id",
         )
@@ -81,6 +86,7 @@ impl TaskStore for PgTaskStore {
         .bind(task.deadline)
         .bind(max_attempts)
         .bind(now)
+        .bind(task.provider.as_str())
         .fetch_optional(&self.pool)
         .await
         .map_err(|error| unexpected(error, "enqueue task"))?;
@@ -98,13 +104,15 @@ impl TaskStore for PgTaskStore {
     async fn claim(
         &self,
         runner: &RunnerId,
+        providers: &[TaskProvider],
         now: OffsetDateTime,
         lease: Duration,
     ) -> Result<Option<Claimed>, TaskError> {
+        let served: Vec<&str> = providers.iter().map(|provider| provider.as_str()).collect();
         let row = sqlx::query(
             "WITH next AS ( \
                  SELECT id FROM agent_tasks \
-                 WHERE deadline > $1 \
+                 WHERE deadline > $1 AND provider = ANY($4) \
                      AND (state = 'queued' \
                          OR (state = 'running' AND lease_expires_at <= $1 AND attempt < max_attempts)) \
                  ORDER BY id \
@@ -114,11 +122,13 @@ impl TaskStore for PgTaskStore {
                  lease_expires_at = $3, updated_at = $1 \
              FROM next WHERE agent_tasks.id = next.id \
              RETURNING agent_tasks.id, agent_tasks.attempt, agent_tasks.max_attempts, \
-                 agent_tasks.snapshot_path, agent_tasks.prompt_id, agent_tasks.deadline",
+                 agent_tasks.snapshot_path, agent_tasks.prompt_id, agent_tasks.provider, \
+                 agent_tasks.deadline",
         )
         .bind(now)
         .bind(runner.as_str())
         .bind(now + lease)
+        .bind(&served)
         .fetch_optional(&self.pool)
         .await
         .map_err(|error| unexpected(error, "claim task"))?;
@@ -208,7 +218,7 @@ impl TaskStore for PgTaskStore {
 
     async fn find(&self, id: TaskId) -> Result<Option<Task>, TaskError> {
         let row = sqlx::query(
-            "SELECT id, dedup_key, snapshot_path, prompt_id, deadline, state, attempt, \
+            "SELECT id, dedup_key, snapshot_path, prompt_id, provider, deadline, state, attempt, \
                  max_attempts, runner_id, lease_expires_at, output, failure_reason, failure_message \
              FROM agent_tasks WHERE id = $1",
         )

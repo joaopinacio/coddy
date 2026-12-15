@@ -6,7 +6,8 @@ pub mod polling;
 pub mod server;
 
 pub use pipeline::{
-    ReviewCache, ReviewJob, ReviewJobLiveness, ReviewSnapshots, ReviewTasks, run_review_reconciler,
+    ProviderOutputParser, ReviewCache, ReviewJob, ReviewJobLiveness, ReviewSnapshots, ReviewTasks,
+    run_review_reconciler,
 };
 pub use polling::{MonitoredRepos, PollJob, PollJobs, ReviewJobs, run_poll_scheduler};
 
@@ -54,7 +55,6 @@ use repositories_postgres::PgRepositoryStore;
 use reviews::reconcile::{Collaborators, ReviewReconciler};
 use reviews::settings::ReviewSettings;
 use reviews::start::ReviewStarter;
-use reviews_claude::ClaudeOutputParser;
 use reviews_fs::FsSnapshotReader;
 use reviews_postgres::PgReviewStore;
 use snapshots::domain::{Limits, Repository};
@@ -386,7 +386,7 @@ pub type PgReviewReconciler<S> = ReviewReconciler<
     PgReviewStore,
     ReviewTasks,
     FsSnapshotReader,
-    ClaudeOutputParser,
+    ProviderOutputParser,
     ReviewSnapshots<S>,
     ReviewJobLiveness<PgJobQueue>,
     SystemClock,
@@ -404,7 +404,7 @@ pub fn review_reconciler<S: Snapshots>(
             writer: PgReviewStore::new(pool.clone()),
             agents: ReviewTasks::new(tasks),
             reader: FsSnapshotReader::new(snapshot_dir),
-            parser: ClaudeOutputParser,
+            parser: ProviderOutputParser::default(),
             snapshots: ReviewSnapshots::new(snapshots),
             jobs: ReviewJobLiveness::new(Arc::new(PgJobQueue::new(pool))),
         },

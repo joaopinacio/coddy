@@ -1,8 +1,10 @@
-use reviews::domain::{AgentFailure, InconclusiveReason, ReviewStatus, Severity};
+use reviews::domain::{AgentFailure, AgentProvider, InconclusiveReason, ReviewStatus, Severity};
 use reviews::ports::{ReviewWriter, TaskStatus};
 use time::Duration;
 
-use crate::support::{ExecState, World, fabricated_finding, good_finding, request};
+use crate::support::{
+    ExecState, World, fabricated_finding, good_finding, request, succeeded, succeeded_by,
+};
 
 async fn running_world() -> World {
     let world = World::new();
@@ -34,7 +36,7 @@ async fn a_pending_task_changes_nothing() {
 #[tokio::test]
 async fn a_valid_result_completes_the_review_with_its_findings_and_usage() {
     let world = running_world().await;
-    world.agents.set(1, TaskStatus::Succeeded("ok".to_owned()));
+    world.agents.set(1, succeeded("ok"));
 
     let report = world.reconciler(vec![good_finding()]).tick().await;
 
@@ -53,7 +55,7 @@ async fn a_valid_result_completes_the_review_with_its_findings_and_usage() {
 #[tokio::test]
 async fn fabricated_findings_are_dropped_and_counted_on_the_execution() {
     let world = running_world().await;
-    world.agents.set(1, TaskStatus::Succeeded("ok".to_owned()));
+    world.agents.set(1, succeeded("ok"));
 
     world
         .reconciler(vec![
@@ -74,9 +76,7 @@ async fn fabricated_findings_are_dropped_and_counted_on_the_execution() {
 #[tokio::test]
 async fn a_result_that_cannot_be_parsed_is_inconclusive_never_completed() {
     let world = running_world().await;
-    world
-        .agents
-        .set(1, TaskStatus::Succeeded("not json".to_owned()));
+    world.agents.set(1, succeeded("not json"));
 
     let report = world.reconciler(vec![good_finding()]).tick().await;
 
@@ -103,7 +103,7 @@ async fn a_result_that_cannot_be_parsed_is_inconclusive_never_completed() {
 #[tokio::test]
 async fn an_unreadable_snapshot_makes_the_review_inconclusive() {
     let world = running_world().await;
-    world.agents.set(1, TaskStatus::Succeeded("ok".to_owned()));
+    world.agents.set(1, succeeded("ok"));
     world.reader.break_it();
 
     world.reconciler(vec![good_finding()]).tick().await;
@@ -190,7 +190,7 @@ async fn a_retry_that_succeeds_completes_the_review() {
     reconciler.tick().await;
     world.clock.advance(Duration::hours(1));
     reconciler.tick().await;
-    world.agents.set(2, TaskStatus::Succeeded("ok".to_owned()));
+    world.agents.set(2, succeeded("ok"));
 
     reconciler.tick().await;
 
@@ -237,9 +237,9 @@ async fn a_task_that_disappeared_is_treated_as_a_crash() {
 #[tokio::test]
 async fn the_snapshot_is_removed_after_success_and_after_failure_and_only_once() {
     for status in [
-        TaskStatus::Succeeded("ok".to_owned()),
+        succeeded("ok"),
         failed(AgentFailure::AuthFailed),
-        TaskStatus::Succeeded("garbage".to_owned()),
+        succeeded("garbage"),
     ] {
         let world = running_world().await;
         world.agents.set(1, status);
@@ -267,7 +267,7 @@ async fn the_snapshot_is_kept_while_a_retry_may_still_need_it() {
 #[tokio::test]
 async fn a_failed_snapshot_removal_is_retried_on_the_next_tick() {
     let world = running_world().await;
-    world.agents.set(1, TaskStatus::Succeeded("ok".to_owned()));
+    world.agents.set(1, succeeded("ok"));
     let reconciler = world.reconciler(vec![]);
     *world.snapshots.remove_fails.lock().unwrap() = true;
 
@@ -285,7 +285,7 @@ async fn a_failed_snapshot_removal_is_retried_on_the_next_tick() {
 #[tokio::test]
 async fn ticking_again_after_a_review_ended_changes_nothing() {
     let world = running_world().await;
-    world.agents.set(1, TaskStatus::Succeeded("ok".to_owned()));
+    world.agents.set(1, succeeded("ok"));
     let reconciler = world.reconciler(vec![good_finding()]);
     reconciler.tick().await;
 
@@ -380,4 +380,34 @@ async fn an_unreachable_job_queue_leaves_the_review_queued_and_counts_an_error()
 
     assert_eq!(report.errors, 1);
     assert_eq!(world.store.status_of(1, 'a'), ReviewStatus::Queued);
+}
+
+#[tokio::test]
+async fn the_output_is_parsed_for_the_provider_that_produced_it() {
+    let world = running_world().await;
+    world
+        .agents
+        .set(1, succeeded_by("ok", AgentProvider::Cursor));
+
+    world.reconciler(vec![good_finding()]).tick().await;
+
+    assert_eq!(*world.parsed.lock().unwrap(), vec![AgentProvider::Cursor]);
+}
+
+#[tokio::test]
+async fn a_retry_goes_to_the_configured_provider() {
+    let mut world = running_world().await;
+    world.settings.provider = AgentProvider::Cursor;
+    world.agents.set(1, failed(AgentFailure::RateLimited));
+    world.reconciler(vec![]).tick().await;
+    world
+        .clock
+        .advance(world.settings.retry_delay(1) + Duration::seconds(1));
+
+    world.reconciler(vec![]).tick().await;
+
+    let jobs = world.agents.jobs();
+    assert_eq!(jobs.len(), 2);
+    assert_eq!(jobs[0].provider, AgentProvider::Claude);
+    assert_eq!(jobs[1].provider, AgentProvider::Cursor);
 }

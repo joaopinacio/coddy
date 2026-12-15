@@ -3,8 +3,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use provider_fake::{Behavior, FakeProvider};
-use runner::Runner;
-use runner_protocol::FailureKind;
+use runner::{Providers, Runner};
+use runner_protocol::{FailureKind, ProviderName};
 
 use provider::ProviderError;
 
@@ -18,8 +18,14 @@ fn runner<P: provider::Provider>(
     provider: P,
     snapshots: &Snapshots,
     cap: usize,
-) -> Runner<MemoryBackend, P> {
-    Runner::new(backend, provider, snapshots.root(), POLL, cap)
+) -> Runner<MemoryBackend> {
+    Runner::new(
+        backend,
+        Providers::single(ProviderName::Claude, provider),
+        snapshots.root(),
+        POLL,
+        cap,
+    )
 }
 
 #[tokio::test]
@@ -280,5 +286,88 @@ async fn each_provider_failure_class_is_reported_with_its_own_kind() {
             matches!(reports.as_slice(), [(1, Report::Failure(kind, message))] if *kind == expected && *message == error.to_string()),
             "{error:?}: {reports:?}"
         );
+    }
+}
+
+fn cursor_task(id: i64, path: &str) -> runner_protocol::ClaimedTask {
+    runner_protocol::ClaimedTask {
+        provider: ProviderName::Cursor,
+        ..task(id, path, "finder")
+    }
+}
+
+#[tokio::test]
+async fn a_task_runs_on_the_provider_it_names() {
+    let snapshots = Snapshots::new();
+    let path = snapshots.create("s");
+    let backend = MemoryBackend::default();
+    let providers = Providers::new()
+        .with(ProviderName::Claude, FakeProvider::new(Behavior::Ok))
+        .with(
+            ProviderName::Cursor,
+            Failing(ProviderError::Crashed("cursor ran".to_owned())),
+        );
+    let runner = Runner::new(backend.clone(), providers, snapshots.root(), POLL, CAP);
+
+    runner.handle(&task(1, &path, "finder")).await;
+    runner.handle(&cursor_task(2, &path)).await;
+
+    let reports = backend.reports();
+    assert!(matches!(&reports[0], (1, Report::Result(text)) if text.starts_with("fake-review")));
+    assert_eq!(
+        reports[1],
+        (
+            2,
+            Report::Failure(
+                FailureKind::Crashed,
+                "the provider crashed: cursor ran".to_owned()
+            )
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_task_for_a_provider_the_runner_does_not_serve_fails_without_running_anything() {
+    let snapshots = Snapshots::new();
+    let path = snapshots.create("s");
+    let backend = MemoryBackend::default();
+    let runner = runner(
+        backend.clone(),
+        FakeProvider::new(Behavior::Ok),
+        &snapshots,
+        CAP,
+    );
+
+    runner.handle(&cursor_task(5, &path)).await;
+
+    let reports = backend.reports();
+    let (5, Report::Failure(FailureKind::ProviderError, message)) = &reports[0] else {
+        panic!("expected a provider error, got {reports:?}");
+    };
+    assert!(message.contains("does not serve"), "{message}");
+}
+
+#[tokio::test]
+async fn every_claim_lists_exactly_the_providers_the_runner_serves() {
+    let snapshots = Snapshots::new();
+    let backend = MemoryBackend::default();
+    let providers = Providers::new()
+        .with(ProviderName::Cursor, FakeProvider::new(Behavior::Ok))
+        .with(ProviderName::Claude, FakeProvider::new(Behavior::Ok));
+    let runner = Runner::new(backend.clone(), providers, snapshots.root(), POLL, CAP);
+    let handle = tokio::spawn(async move { runner.run(std::future::pending()).await });
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while backend.state.lock().unwrap().claim_calls < 2 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    handle.abort();
+
+    let state = backend.state.lock().unwrap();
+    assert!(state.claim_calls >= 2);
+    for providers in &state.claim_providers {
+        let mut names = providers.clone();
+        names.sort_by_key(|name| format!("{name:?}"));
+        assert_eq!(names, vec![ProviderName::Claude, ProviderName::Cursor]);
     }
 }

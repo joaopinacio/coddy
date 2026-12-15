@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use provider::{Invocation, Limits, Output, Provider, ProviderError};
 use runner::backend::{Backend, BackendError};
-use runner_protocol::{ClaimedTask, FailureKind};
+use runner_protocol::{ClaimedTask, FailureKind, ProviderName};
 use tempfile::TempDir;
 use time::OffsetDateTime;
 
@@ -23,6 +23,7 @@ pub struct State {
     pub heartbeats: usize,
     pub report_calls: usize,
     pub claim_calls: usize,
+    pub claim_providers: Vec<Vec<ProviderName>>,
 }
 
 #[derive(Clone, Default)]
@@ -40,9 +41,10 @@ impl MemoryBackend {
 }
 
 impl Backend for MemoryBackend {
-    async fn claim(&self) -> Result<Option<ClaimedTask>, BackendError> {
+    async fn claim(&self, providers: &[ProviderName]) -> Result<Option<ClaimedTask>, BackendError> {
         let mut state = self.state.lock().unwrap();
         state.claim_calls += 1;
+        state.claim_providers.push(providers.to_vec());
         if self
             .claim_failures
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
@@ -163,6 +165,7 @@ pub fn task(id: i64, snapshot_path: &str, prompt_id: &str) -> ClaimedTask {
         attempt: 1,
         snapshot_path: snapshot_path.to_owned(),
         prompt_id: prompt_id.to_owned(),
+        provider: ProviderName::Claude,
         deadline: OffsetDateTime::now_utc() + time::Duration::hours(1),
         timeout_secs: 30,
         lease_secs: 30,

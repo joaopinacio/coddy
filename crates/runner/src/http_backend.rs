@@ -3,7 +3,7 @@ use std::time::Duration;
 use reqwest::{Client, Response, StatusCode};
 use runner_protocol::{
     CLAIM_PATH, ClaimRequest, ClaimedTask, FAILURE_PATH, FailureKind, FailureRequest,
-    HEARTBEAT_PATH, HeartbeatRequest, RESULT_PATH, ResultRequest, task_path,
+    HEARTBEAT_PATH, HeartbeatRequest, ProviderName, RESULT_PATH, ResultRequest, task_path,
 };
 use serde::Serialize;
 
@@ -55,12 +55,13 @@ impl HttpBackend {
 }
 
 impl Backend for HttpBackend {
-    async fn claim(&self) -> Result<Option<ClaimedTask>, BackendError> {
+    async fn claim(&self, providers: &[ProviderName]) -> Result<Option<ClaimedTask>, BackendError> {
         let response = self
             .post(
                 CLAIM_PATH,
                 &ClaimRequest {
                     runner_id: self.runner_id.clone(),
+                    providers: providers.to_vec(),
                 },
             )
             .await?;

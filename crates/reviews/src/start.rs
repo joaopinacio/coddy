@@ -101,6 +101,7 @@ where
             key: ReviewSettings::job_key(review, 1),
             snapshot_path: snapshot.path.clone(),
             prompt_id: self.settings.prompt_id.clone(),
+            provider: self.settings.provider,
             deadline: now + self.settings.agent_deadline,
         };
         let task = self.agents.submit(&job).await.map_err(|error| {
