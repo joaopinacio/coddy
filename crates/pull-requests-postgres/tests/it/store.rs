@@ -1,8 +1,8 @@
 use pull_requests::domain::{
-    Branch, ListEtag, PollState, PullNumber, PullRequest, PullRequestError, PullRequestId,
-    PullState, RepositoryId,
+    Branch, ListEtag, Owner, PollState, PullListQuery, PullNumber, PullRequest, PullRequestError,
+    PullRequestId, PullState, RepoName, RepositoryId,
 };
-use pull_requests::ports::PullRequestStore;
+use pull_requests::ports::{PullRequestReader, PullRequestStore};
 use pull_requests_postgres::PgPullRequestStore;
 use sqlx::{PgPool, Row};
 use time::{Duration, OffsetDateTime};
@@ -327,4 +327,112 @@ async fn the_etag_of_one_repository_never_leaks_into_another(pool: PgPool) {
         .unwrap();
 
     assert_eq!(store.poll_state(OTHER).await.unwrap(), PollState::default());
+}
+
+fn first_page(limit: u32) -> PullListQuery {
+    PullListQuery {
+        before: None,
+        limit,
+    }
+}
+
+fn names(repository: &str) -> (Owner, RepoName) {
+    (
+        Owner::parse("octocat").unwrap(),
+        RepoName::parse(repository).unwrap(),
+    )
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn stored_pull_requests_are_listed_newest_number_first_with_every_field(pool: PgPool) {
+    monitor(&pool, 7).await;
+    monitor(&pool, 8).await;
+    let store = PgPullRequestStore::new(pool.clone());
+    let mut closed = pull(REPO, 3, 'c');
+    closed.state = PullState::Closed;
+    closed.draft = true;
+    closed.author = None;
+    store
+        .record_listing(
+            REPO,
+            &[pull(REPO, 1, 'a'), pull(REPO, 2, 'b'), closed],
+            &polled("\"e\"", None),
+            t0(),
+        )
+        .await
+        .unwrap();
+    store
+        .record_listing(OTHER, &[pull(OTHER, 1, 'a')], &polled("\"o\"", None), t0())
+        .await
+        .unwrap();
+    let (owner, name) = names("repo7");
+
+    let listed = store.list(&owner, &name, &first_page(10)).await.unwrap();
+
+    assert_eq!(listed.repository, REPO);
+    let numbers: Vec<_> = listed.items.iter().map(|item| item.number.get()).collect();
+    assert_eq!(numbers, [3, 2, 1]);
+    let newest = &listed.items[0];
+    assert_eq!(newest.title, "change 3");
+    assert_eq!(newest.author, None);
+    assert_eq!(newest.state, PullState::Closed);
+    assert!(newest.draft);
+    assert_eq!(newest.base, Branch::new("main", &sha('b')).unwrap());
+    assert_eq!(newest.head, Branch::new("feature", &sha('c')).unwrap());
+    assert_eq!(newest.last_seen_at, t0());
+    assert_eq!(listed.items[2].author.as_deref(), Some("hubot"));
+    assert_eq!(listed.items[2].state, PullState::Open);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn the_repository_is_matched_ignoring_case_and_pages_by_number(pool: PgPool) {
+    monitor(&pool, 7).await;
+    let store = PgPullRequestStore::new(pool.clone());
+    let all: Vec<_> = (1..=5).map(|number| pull(REPO, number, 'a')).collect();
+    store
+        .record_listing(REPO, &all, &polled("\"e\"", None), t0())
+        .await
+        .unwrap();
+    let owner = Owner::parse("OCTOCAT").unwrap();
+    let name = RepoName::parse("Repo7").unwrap();
+
+    let first = store.list(&owner, &name, &first_page(2)).await.unwrap();
+    let second = store
+        .list(
+            &owner,
+            &name,
+            &PullListQuery {
+                before: Some(PullNumber::new(4).unwrap()),
+                limit: 2,
+            },
+        )
+        .await
+        .unwrap();
+
+    let numbers = |listed: &pull_requests::domain::StoredPullRequests| {
+        listed
+            .items
+            .iter()
+            .map(|item| item.number.get())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(numbers(&first), [5, 4]);
+    assert_eq!(numbers(&second), [3, 2]);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_repository_that_is_not_monitored_is_gone_and_a_monitored_one_may_be_empty(pool: PgPool) {
+    monitor(&pool, 7).await;
+    let store = PgPullRequestStore::new(pool);
+    let (owner, missing) = names("nothing");
+    let (_, empty) = names("repo7");
+
+    let gone = store
+        .list(&owner, &missing, &first_page(5))
+        .await
+        .unwrap_err();
+    let none = store.list(&owner, &empty, &first_page(5)).await.unwrap();
+
+    assert!(matches!(gone, PullRequestError::RepositoryGone), "{gone:?}");
+    assert!(none.items.is_empty());
 }

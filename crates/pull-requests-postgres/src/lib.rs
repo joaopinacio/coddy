@@ -1,7 +1,8 @@
 use pull_requests::domain::{
-    ListEtag, PollState, PullRequest, PullRequestError, PullState, RepositoryId,
+    Branch, ListEtag, Owner, PollState, PullListQuery, PullNumber, PullRequest, PullRequestError,
+    PullState, RepoName, RepositoryId, StoredPullRequest, StoredPullRequests,
 };
-use pull_requests::ports::PullRequestStore;
+use pull_requests::ports::{PullRequestReader, PullRequestStore};
 use sqlx::{PgPool, Row};
 use time::OffsetDateTime;
 
@@ -145,5 +146,76 @@ impl PullRequestStore for PgPullRequestStore {
         .await
         .map_err(|error| failed(error, "defer polling"))?;
         Ok(())
+    }
+}
+
+fn stored(error: &'static str) -> PullRequestError {
+    PullRequestError::Unexpected(anyhow::anyhow!("the stored {error} is not valid"))
+}
+
+fn stored_pull_request(row: &sqlx::postgres::PgRow) -> Result<StoredPullRequest, PullRequestError> {
+    let read = |error| failed(error, "read a pull request");
+    let state = match row.try_get::<String, _>("state").map_err(read)?.as_str() {
+        "open" => PullState::Open,
+        "closed" => PullState::Closed,
+        _ => return Err(stored("pull request state")),
+    };
+    let branch = |name: &str, sha: &str| {
+        Branch::new(
+            &row.try_get::<String, _>(name).map_err(read)?,
+            &row.try_get::<String, _>(sha).map_err(read)?,
+        )
+        .map_err(|_| stored("branch"))
+    };
+    Ok(StoredPullRequest {
+        number: PullNumber::new(row.try_get("number").map_err(read)?)
+            .map_err(|_| stored("pull request number"))?,
+        title: row.try_get("title").map_err(read)?,
+        author: row.try_get("author_login").map_err(read)?,
+        state,
+        draft: row.try_get("draft").map_err(read)?,
+        base: branch("base_ref", "base_sha")?,
+        head: branch("head_ref", "head_sha")?,
+        last_seen_at: row.try_get("last_seen_at").map_err(read)?,
+    })
+}
+
+impl PullRequestReader for PgPullRequestStore {
+    async fn list(
+        &self,
+        owner: &Owner,
+        name: &RepoName,
+        query: &PullListQuery,
+    ) -> Result<StoredPullRequests, PullRequestError> {
+        let repository: Option<i64> = sqlx::query_scalar(
+            "SELECT github_id FROM monitored_repositories \
+             WHERE lower(owner) = lower($1) AND lower(name) = lower($2)",
+        )
+        .bind(owner.as_str())
+        .bind(name.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| failed(error, "find the monitored repository"))?;
+        let repository = repository.ok_or(PullRequestError::RepositoryGone)?;
+        let rows = sqlx::query(
+            "SELECT number, title, author_login, state, draft, base_ref, base_sha, head_ref, \
+                head_sha, last_seen_at \
+             FROM pull_requests \
+             WHERE repository_id = $1 AND ($2::bigint IS NULL OR number < $2) \
+             ORDER BY number DESC LIMIT $3",
+        )
+        .bind(repository)
+        .bind(query.before.map(PullNumber::get))
+        .bind(i64::from(query.limit))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| failed(error, "list pull requests"))?;
+        Ok(StoredPullRequests {
+            repository: RepositoryId(repository),
+            items: rows
+                .iter()
+                .map(stored_pull_request)
+                .collect::<Result<_, _>>()?,
+        })
     }
 }

@@ -186,6 +186,74 @@ pub struct PullRequest {
     pub draft: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredPullRequest {
+    pub number: PullNumber,
+    pub title: String,
+    pub author: Option<String>,
+    pub state: PullState,
+    pub draft: bool,
+    pub base: Branch,
+    pub head: Branch,
+    pub last_seen_at: OffsetDateTime,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullListQuery {
+    pub before: Option<PullNumber>,
+    pub limit: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredPullRequests {
+    pub repository: RepositoryId,
+    pub items: Vec<StoredPullRequest>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewPhase {
+    Queued,
+    Running,
+    Completed,
+    Inconclusive,
+}
+
+impl ReviewPhase {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Running => "running",
+            Self::Completed => "completed",
+            Self::Inconclusive => "inconclusive",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeadKey {
+    pub repository: RepositoryId,
+    pub number: PullNumber,
+    pub head: Sha,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeadReview {
+    pub review_id: i64,
+    pub phase: ReviewPhase,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeadReviewEntry {
+    pub key: HeadKey,
+    pub review: HeadReview,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullListEntry {
+    pub pull_request: StoredPullRequest,
+    pub latest_review: Option<HeadReview>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkipReason {
     Closed,

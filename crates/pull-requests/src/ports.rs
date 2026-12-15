@@ -3,8 +3,8 @@ use std::future::Future;
 use time::OffsetDateTime;
 
 use crate::domain::{
-    ListEtag, Listing, PollState, PullRequest, PullRequestError, RepositoryId, RepositoryRef,
-    Scheduled,
+    HeadKey, HeadReviewEntry, ListEtag, Listing, Owner, PollState, PullListQuery, PullRequest,
+    PullRequestError, RepoName, RepositoryId, RepositoryRef, Scheduled, StoredPullRequests,
 };
 use crate::tasks::{PollTask, ReviewTask};
 
@@ -36,6 +36,22 @@ pub trait PullRequestStore: Send + Sync + 'static {
         not_before: Option<OffsetDateTime>,
         now: OffsetDateTime,
     ) -> impl Future<Output = Result<(), PullRequestError>> + Send;
+}
+
+pub trait PullRequestReader: Send + Sync + 'static {
+    fn list(
+        &self,
+        owner: &Owner,
+        name: &RepoName,
+        query: &PullListQuery,
+    ) -> impl Future<Output = Result<StoredPullRequests, PullRequestError>> + Send;
+}
+
+pub trait HeadReviews: Send + Sync + 'static {
+    fn latest(
+        &self,
+        heads: &[HeadKey],
+    ) -> impl Future<Output = Result<Vec<HeadReviewEntry>, PullRequestError>> + Send;
 }
 
 pub trait MonitoredRepositories: Send + Sync + 'static {
