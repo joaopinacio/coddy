@@ -121,6 +121,19 @@ impl Provider for Sleepy {
     }
 }
 
+pub struct Failing(pub ProviderError);
+
+impl Provider for Failing {
+    fn run(
+        &self,
+        _invocation: &Invocation,
+        _limits: &Limits,
+    ) -> impl Future<Output = Result<Output, ProviderError>> + Send {
+        let error = self.0.clone();
+        async move { Err(error) }
+    }
+}
+
 pub struct Snapshots {
     pub dir: TempDir,
 }

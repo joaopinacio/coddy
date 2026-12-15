@@ -417,6 +417,62 @@ async fn a_crashing_and_a_slow_provider_end_as_failed_tasks(pool: PgPool) {
     ));
 }
 
+struct Rejected(ProviderError);
+
+impl Provider for Rejected {
+    fn run(
+        &self,
+        _invocation: &Invocation,
+        _limits: &Limits,
+    ) -> impl std::future::Future<Output = Result<Output, ProviderError>> + Send {
+        let error = self.0.clone();
+        async move { Err(error) }
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_provider_rejection_class_is_stored_as_the_failure_reason(pool: PgPool) {
+    let harness = Harness::new(pool, Duration::from_secs(60));
+    let url = harness.serve().await;
+    let cases = [
+        (
+            "auth",
+            ProviderError::AuthFailed("token".to_owned()),
+            FailureReason::AuthFailed,
+        ),
+        (
+            "rate",
+            ProviderError::RateLimited("limit".to_owned()),
+            FailureReason::RateLimited,
+        ),
+        (
+            "busy",
+            ProviderError::Overloaded("529".to_owned()),
+            FailureReason::Overloaded,
+        ),
+    ];
+    for (key, error, expected) in cases {
+        let id = harness.enqueue(key, "finder", 3600).await;
+        let message = error.to_string();
+        let runner = harness.runner(&url, "runner-a", Rejected(error));
+        let handle = spawn_runner(&runner);
+
+        eventually("the task to fail", || async {
+            matches!(harness.state(id).await, TaskState::Failed(_))
+        })
+        .await;
+        handle.abort();
+
+        assert!(
+            matches!(
+                harness.state(id).await,
+                TaskState::Failed(Failure { reason, message: ref stored }) if reason == expected && *stored == message
+            ),
+            "{key}"
+        );
+    }
+}
+
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_task_whose_runner_died_is_reclaimed_and_finished_by_another(pool: PgPool) {
     let harness = Harness::new(pool, Duration::from_secs(1));

@@ -88,6 +88,9 @@ async fn failure<S: TaskStore, C: Clock>(
         FailureKind::Crashed => FailureReason::Crashed,
         FailureKind::OutputTooLarge => FailureReason::OutputTooLarge,
         FailureKind::ProviderError => FailureReason::ProviderError,
+        FailureKind::AuthFailed => FailureReason::AuthFailed,
+        FailureKind::RateLimited => FailureReason::RateLimited,
+        FailureKind::Overloaded => FailureReason::Overloaded,
     };
     let failure = Failure::new(reason, &request.message);
     service.fail(lease(id, request.attempt), &failure).await?;

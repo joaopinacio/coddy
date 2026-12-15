@@ -132,6 +132,9 @@ pub enum FailureReason {
     Crashed,
     OutputTooLarge,
     ProviderError,
+    AuthFailed,
+    RateLimited,
+    Overloaded,
     LeaseExpired,
     DeadlineExceeded,
 }
@@ -143,6 +146,9 @@ impl FailureReason {
             Self::Crashed => "crashed",
             Self::OutputTooLarge => "output_too_large",
             Self::ProviderError => "provider_error",
+            Self::AuthFailed => "auth_failed",
+            Self::RateLimited => "rate_limited",
+            Self::Overloaded => "overloaded",
             Self::LeaseExpired => "lease_expired",
             Self::DeadlineExceeded => "deadline_exceeded",
         }
@@ -154,6 +160,9 @@ impl FailureReason {
             Self::Crashed,
             Self::OutputTooLarge,
             Self::ProviderError,
+            Self::AuthFailed,
+            Self::RateLimited,
+            Self::Overloaded,
             Self::LeaseExpired,
             Self::DeadlineExceeded,
         ]
@@ -307,6 +316,9 @@ mod tests {
             FailureReason::Crashed,
             FailureReason::OutputTooLarge,
             FailureReason::ProviderError,
+            FailureReason::AuthFailed,
+            FailureReason::RateLimited,
+            FailureReason::Overloaded,
             FailureReason::LeaseExpired,
             FailureReason::DeadlineExceeded,
         ] {

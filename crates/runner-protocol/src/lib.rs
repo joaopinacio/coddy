@@ -45,6 +45,9 @@ pub enum FailureKind {
     Crashed,
     OutputTooLarge,
     ProviderError,
+    AuthFailed,
+    RateLimited,
+    Overloaded,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -85,6 +88,24 @@ mod tests {
                 "lease_secs": 60
             })
         );
+    }
+
+    #[test]
+    fn provider_failure_classes_travel_as_snake_case() {
+        for (text, expected) in [
+            ("auth_failed", FailureKind::AuthFailed),
+            ("rate_limited", FailureKind::RateLimited),
+            ("overloaded", FailureKind::Overloaded),
+        ] {
+            let parsed: FailureRequest = serde_json::from_value(json!({
+                "attempt": 1,
+                "kind": text,
+                "message": "m"
+            }))
+            .unwrap();
+
+            assert_eq!(parsed.kind, expected, "{text}");
+        }
     }
 
     #[test]

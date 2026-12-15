@@ -158,7 +158,10 @@ fn failure_of(error: ProviderError) -> (FailureKind, String) {
         ProviderError::Timeout => FailureKind::Timeout,
         ProviderError::Crashed(_) => FailureKind::Crashed,
         ProviderError::OutputTooLarge { .. } => FailureKind::OutputTooLarge,
-        ProviderError::Failed(_) => FailureKind::ProviderError,
+        ProviderError::Failed(_) | ProviderError::Malformed(_) => FailureKind::ProviderError,
+        ProviderError::AuthFailed(_) => FailureKind::AuthFailed,
+        ProviderError::RateLimited(_) => FailureKind::RateLimited,
+        ProviderError::Overloaded(_) => FailureKind::Overloaded,
     };
     (kind, error.to_string())
 }

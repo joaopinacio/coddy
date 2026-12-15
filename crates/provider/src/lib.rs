@@ -19,7 +19,7 @@ pub struct Limits {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Output(pub String);
 
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 pub enum ProviderError {
     #[error("the provider ran out of time")]
     Timeout,
@@ -29,6 +29,14 @@ pub enum ProviderError {
     OutputTooLarge { limit: usize },
     #[error("the provider failed: {0}")]
     Failed(String),
+    #[error("the provider wrote output that cannot be read: {0}")]
+    Malformed(String),
+    #[error("the provider refused the credential: {0}")]
+    AuthFailed(String),
+    #[error("the provider is rate limited: {0}")]
+    RateLimited(String),
+    #[error("the provider is overloaded: {0}")]
+    Overloaded(String),
 }
 
 pub trait Provider: Send + Sync + 'static {
