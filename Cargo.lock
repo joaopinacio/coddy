@@ -1874,6 +1874,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "reviews-postgres"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "reviews",
+ "sqlx",
+ "time",
+ "tokio",
+]
+
+[[package]]
 name = "ring"
 version = "0.17.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"

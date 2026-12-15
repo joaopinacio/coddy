@@ -11,7 +11,7 @@ wildcards = "deny"
 allow-wildcard-paths = true
 deny = [
     { crate = "axum", wrappers = ["agent-tasks-http", "api", "github-auth-http", "health-http", "platform", "repositories-http"] },
-    { crate = "sqlx", wrappers = ["agent-tasks-postgres", "api", "github-auth-postgres", "health-postgres", "jobs-postgres", "platform", "pull-requests-postgres", "repositories-postgres"] },
+    { crate = "sqlx", wrappers = ["agent-tasks-postgres", "api", "github-auth-postgres", "health-postgres", "jobs-postgres", "platform", "pull-requests-postgres", "repositories-postgres", "reviews-postgres"] },
     { crate = "platform", wrappers = ["agent-tasks-http", "api", "github-auth-http", "github-auth-postgres", "repositories-http"] },
     { crate = "health", wrappers = ["api", "health-http", "health-postgres"] },
     { crate = "reqwest", wrappers = ["github-api-github", "github-auth-github", "runner"] },
@@ -37,6 +37,8 @@ deny = [
     { crate = "provider-claude", wrappers = ["runner"] },
     { crate = "provider-fake", wrappers = ["api", "runner"] },
     { crate = "runner-protocol", wrappers = ["agent-tasks-http", "runner"] },
+    { crate = "reviews", wrappers = ["api", "reviews-postgres"] },
+    { crate = "reviews-postgres", wrappers = ["api"] },
     { crate = "snapshots", wrappers = ["api", "snapshots-git"] },
     { crate = "snapshots-git", wrappers = ["api"] },
     { crate = "repositories", wrappers = ["api", "repositories-github", "repositories-http", "repositories-postgres"] },
