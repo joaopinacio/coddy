@@ -9,6 +9,9 @@ services:
       - "127.0.0.1:5432:5432"
     volumes:
       - db-data:/var/lib/postgresql/data
+    networks:
+      - db_net
+      - db_host_net
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U coddy -d coddy"]
       interval: 5s
@@ -16,7 +19,9 @@ services:
       retries: 10
 
   backend:
-    build: .
+    build:
+      context: .
+      target: backend
     depends_on:
       db:
         condition: service_healthy
@@ -25,12 +30,102 @@ services:
       ADDRESS: 0.0.0.0:3000
       LOG_FILTER: info
       CODDY_API_TOKEN: ${CODDY_API_TOKEN:?set CODDY_API_TOKEN in .env}
+      CODDY_RUNNER_TOKEN: ${CODDY_RUNNER_TOKEN:?set CODDY_RUNNER_TOKEN in .env}
       CODDY_SECRET_KEY: ${CODDY_SECRET_KEY:?set CODDY_SECRET_KEY in .env}
+      CODDY_RUNNER_ADDRESS: 0.0.0.0:3001
     ports:
       - "127.0.0.1:3000:3000"
     volumes:
       - repo-cache:/var/lib/coddy/repos
       - snapshots:/var/lib/coddy/snapshots
+    networks:
+      - db_net
+      - runner_net
+      - egress_net
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -c
+        - 'exec 3<>/dev/tcp/127.0.0.1/3000 && printf "GET /health HTTP/1.0\r\n\r\n" >&3 && grep -q "up" <&3'
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  egress-proxy:
+    image: ubuntu/squid:latest
+    entrypoint: ["squid"]
+    command: ["-f", "/etc/squid/squid.conf", "-NYC"]
+    user: "13:13"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+      - /var/run:size=1m,uid=13,gid=13
+      - /var/spool/squid:size=16m,uid=13,gid=13
+      - /var/log/squid:size=16m,uid=13,gid=13
+    volumes:
+      - ./proxy/squid.conf:/etc/squid/squid.conf:ro
+      - ./proxy/allowlist.txt:/etc/squid/allowlist.txt:ro
+    networks:
+      - runner_net
+      - egress_net
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/3128"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  runner:
+    build:
+      context: .
+      target: runner
+    depends_on:
+      backend:
+        condition: service_healthy
+      egress-proxy:
+        condition: service_healthy
+    deploy:
+      replicas: ${CODDY_RUNNER_REPLICAS:-2}
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1g
+          pids: 256
+    init: true
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=64m,mode=1777,nosuid,nodev
+    environment:
+      CODDY_BACKEND_URL: http://backend:3001
+      CODDY_RUNNER_TOKEN: ${CODDY_RUNNER_TOKEN:?set CODDY_RUNNER_TOKEN in .env}
+      CODDY_RUNNER_PROVIDER: ${CODDY_RUNNER_PROVIDER:-fake}
+      CODDY_FAKE_BEHAVIOR: ${CODDY_FAKE_BEHAVIOR:-ok}
+      HTTPS_PROXY: http://egress-proxy:3128
+      HTTP_PROXY: http://egress-proxy:3128
+      https_proxy: http://egress-proxy:3128
+      http_proxy: http://egress-proxy:3128
+      NO_PROXY: backend,localhost,127.0.0.1
+      no_proxy: backend,localhost,127.0.0.1
+    volumes:
+      - snapshots:/var/lib/coddy/snapshots:ro
+    networks:
+      - runner_net
+
+networks:
+  db_net:
+    internal: true
+  db_host_net: {}
+  runner_net:
+    internal: true
+  egress_net: {}
 
 volumes:
   db-data:
