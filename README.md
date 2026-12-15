@@ -80,6 +80,22 @@ A `pull_request.review` job is queued for each pull request that is open, not a 
 
 GitHub rules are honored. A rate limit answer defers the repository until `retry-after` or the reset time (one minute when GitHub gives no hint, one hour at most). A `x-poll-interval` header holds the next poll back at least that long, so the effective interval is rounded up to a multiple of `CODDY_POLL_INTERVAL_SECS`. A repository answering 404 is not polled again for 15 minutes.
 
+## Review snapshots
+
+Before a review, the backend freezes the pull request from the repository cache into a directory under `CODDY_SNAPSHOT_DIR`, named `<owner>+<name>+<base sha>+<head sha>` in lowercase:
+
+| Path | Content |
+| --- | --- |
+| `head/` | The whole tree at the head SHA |
+| `base/` | The files the pull request touches, as they were at the merge base (old name for a rename, nothing for an added file) |
+| `diff.patch` | Unified diff from the merge base to the head, as GitHub shows a pull request. Binary and huge files appear as `Binary files differ` |
+| `changed-files.json` | One object per changed file: `path`, `old_path`, `status`, `additions`, `deletions`, `binary` |
+| `meta.json` | Repository, base, head and merge base SHAs, creation time and every entry left out, with the reason |
+
+The repository content is untrusted, so the tree is never checked out. Git only lists and reads blobs (`ls-tree`, `cat-file`), with hooks, filters, attributes, textconv and external diff drivers off, and the backend writes each file itself into a new directory without `.git`. Symlinks and submodules are not written. Paths with `..`, an empty part, a `.git` part, a backslash, a control character, a non-UTF-8 name or more than 1024 bytes are skipped. Files over 2 MiB are skipped. All of them appear in `meta.json` under `skipped`. Files and directories are read-only (0444 and 0555).
+
+The build happens in `.incoming/` and is renamed into place when complete, so a crash leaves nothing usable and the next call for the same pull request wipes the leftovers. Asking again for the same repository and SHAs returns the existing snapshot. A pull request over `CODDY_SNAPSHOT_MAX_FILES`, `CODDY_SNAPSHOT_MAX_BYTES` or a 16 MiB diff is refused as too large. At startup the backend removes snapshots and leftovers older than `CODDY_SNAPSHOT_MAX_AGE_SECS`. Nothing creates snapshots yet: the review job comes later.
+
 ## Configuration
 
 | Variable | Default | Purpose |
@@ -92,8 +108,12 @@ GitHub rules are honored. A rate limit answer defers the repository until `retry
 | `LOG_FILTER` | `info` | `tracing` filter |
 | `CODDY_REPO_CACHE_DIR` | `repo-cache`, `/var/lib/coddy/repos` in the image | Where bare clones live. Must be writable. Compose keeps it in the `repo-cache` volume |
 | `CODDY_WORKER_CONCURRENCY` | `2` | Background jobs that run at once |
-| `CODDY_GIT_TIMEOUT_SECS` | `600` | Longest a clone or fetch may take. Git is killed after that and the job retries |
+| `CODDY_GIT_TIMEOUT_SECS` | `600` | Longest a clone, a fetch or a snapshot build may take. Git is killed after that and the job retries |
 | `CODDY_POLL_INTERVAL_SECS` | `60` | Seconds between pull request polls of each monitored repository |
+| `CODDY_SNAPSHOT_DIR` | `snapshots`, `/var/lib/coddy/snapshots` in the image | Where review snapshots are built. Must be writable. Compose keeps it in the `snapshots` volume |
+| `CODDY_SNAPSHOT_MAX_AGE_SECS` | `86400` | Snapshots older than this are removed at startup |
+| `CODDY_SNAPSHOT_MAX_FILES` | `50000` | Most files a snapshot may hold |
+| `CODDY_SNAPSHOT_MAX_BYTES` | `268435456` | Most bytes of file content a snapshot may hold |
 
 ## Develop
 
@@ -109,4 +129,4 @@ The tests also need `git` on the `PATH`.
 
 ## Status
 
-Early development. GitHub sign-in and repository selection work. The repository cache is tested against local remotes, not yet against github.com. Pull requests are polled and review jobs are queued, tested against a mock of the GitHub API, not yet against github.com. Reviews themselves are not implemented yet.
+Early development. GitHub sign-in and repository selection work. The repository cache is tested against local remotes, not yet against github.com. Pull requests are polled and review jobs are queued, tested against a mock of the GitHub API, not yet against github.com. Review snapshots are built and tested against local repositories, but no job calls them yet. Reviews themselves are not implemented yet.
