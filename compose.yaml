@@ -28,9 +28,7 @@ services:
       - "127.0.0.1:3000:3000"
     volumes:
       - repo-cache:/var/lib/coddy/repos
-      - credentials:/var/lib/coddy/credentials
 
 volumes:
   db-data:
   repo-cache:
-  credentials:

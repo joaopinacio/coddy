@@ -10,12 +10,13 @@ publish = false
 
 [workspace.dependencies]
 anyhow = "1.0.105"
+chacha20poly1305 = "0.11.0"
 axum = "0.8.9"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.154"
 sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "time"] }
 thiserror = "2.0.21"
-time = "0.3.55"
+time = { version = "0.3.55", features = ["serde-well-known"] }
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
 tower = "0.5.3"
 tower-http = { version = "0.7.1", features = ["catch-panic", "timeout", "trace"] }
@@ -25,6 +26,7 @@ tracing-subscriber = { version = "0.3.23", features = ["ansi", "env-filter", "fm
 health = { path = "crates/health" }
 health-http = { path = "crates/health-http" }
 health-postgres = { path = "crates/health-postgres" }
+github-auth = { path = "crates/github-auth" }
 platform = { path = "crates/platform" }
 
 [workspace.lints.rust]
