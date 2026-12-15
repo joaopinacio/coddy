@@ -23,6 +23,38 @@ curl localhost:3000/health
 
 Every route except `/health` needs `Authorization: Bearer <CODDY_API_TOKEN>`.
 
+## Sign in to GitHub
+
+Coddy signs in with the GitHub device flow. No OAuth app to register. The token stays on your server, encrypted in the database.
+
+```sh
+curl -X POST -H "Authorization: Bearer $CODDY_API_TOKEN" localhost:3000/auth/github/login
+```
+
+Open the returned `verification_uri`, enter the `user_code` and authorize. Then check:
+
+```sh
+curl -H "Authorization: Bearer $CODDY_API_TOKEN" localhost:3000/auth/github
+```
+
+| Route | Purpose |
+| --- | --- |
+| `GET /health` | Liveness and database check. No token needed |
+| `POST /auth/github/login` | Start the device flow |
+| `GET /auth/github` | Sign-in status: `disconnected`, `pending`, `connected` or `reauthentication_required` |
+| `DELETE /auth/github` | Forget the stored credentials |
+
+## Configuration
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `DATABASE_URL` | none, required | Postgres connection string |
+| `CODDY_API_TOKEN` | none, required | Bearer token for the API, at least 32 characters |
+| `CODDY_SECRET_KEY` | none, required | 64 hex characters, encrypts stored credentials |
+| `CODDY_GITHUB_CLIENT_ID` | the Coddy app | Use your own GitHub OAuth app instead |
+| `ADDRESS` | `0.0.0.0:3000` | Listen address |
+| `LOG_FILTER` | `info` | `tracing` filter |
+
 ## Develop
 
 ```sh
@@ -35,4 +67,4 @@ cargo test --workspace --locked
 
 ## Status
 
-Early development. Not usable yet.
+Early development. GitHub sign-in works. Repository monitoring and reviews are not implemented yet.
