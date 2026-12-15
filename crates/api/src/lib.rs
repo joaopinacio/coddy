@@ -1,6 +1,9 @@
 pub mod clone_job;
 pub mod config;
+pub mod polling;
 pub mod server;
+
+pub use polling::{MonitoredRepos, PollJob, PollJobs, ReviewJobs, run_poll_scheduler};
 
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
@@ -26,6 +29,11 @@ use jobs::worker::{Worker, WorkerConfig};
 use jobs_postgres::PgJobQueue;
 use platform::auth::{ApiToken, require_bearer};
 use platform::secrets::{SecretBox, SecretKey};
+use pull_requests::planner::PollPlanner;
+use pull_requests::poll::PollService;
+use pull_requests::tasks::POLL_JOB_KIND;
+use pull_requests_github::GithubPullRequestClient;
+use pull_requests_postgres::PgPullRequestStore;
 use repo_cache::domain::{AccessToken, TokenError};
 use repo_cache::ports::{RepoCache, TokenSource as CacheTokenSource};
 use repo_cache_git::{GitCacheConfig, GitRepoCache};
@@ -199,15 +207,49 @@ pub fn worker_config(concurrency: NonZeroUsize, git_timeout: Duration) -> Worker
     }
 }
 
-pub fn clone_worker<C: RepoCache>(
-    pool: PgPool,
-    cache: Arc<C>,
-    config: WorkerConfig,
-) -> Worker<PgJobQueue, SystemClock> {
-    let registry = JobRegistry::new().register(
+pub fn register_clone_job<C: RepoCache>(registry: JobRegistry, cache: Arc<C>) -> JobRegistry {
+    registry.register(
         JobKind::new(CLONE_JOB_KIND),
         clone_job::CloneHandler::new(cache),
-    );
+    )
+}
+
+pub type PullRequestPollJob = PollJob<
+    GithubPullRequestClient<GithubClient<AuthTokens>>,
+    PgPullRequestStore,
+    ReviewJobs<PgJobQueue>,
+    SystemClock,
+>;
+
+pub fn poll_job(pool: PgPool, client: GithubClient<AuthTokens>) -> PullRequestPollJob {
+    PollJob::new(PollService::new(
+        GithubPullRequestClient::new(client),
+        PgPullRequestStore::new(pool.clone()),
+        ReviewJobs::new(Arc::new(PgJobQueue::new(pool))),
+        SystemClock,
+    ))
+}
+
+pub fn register_poll_job(registry: JobRegistry, job: PullRequestPollJob) -> JobRegistry {
+    registry.register(JobKind::new(POLL_JOB_KIND), job)
+}
+
+pub type PullRequestPollPlanner =
+    PollPlanner<MonitoredRepos<PgRepositoryStore>, PollJobs<PgJobQueue>, SystemClock>;
+
+pub fn poll_planner(pool: PgPool) -> PullRequestPollPlanner {
+    PollPlanner::new(
+        MonitoredRepos::new(PgRepositoryStore::new(pool.clone())),
+        PollJobs::new(Arc::new(PgJobQueue::new(pool))),
+        SystemClock,
+    )
+}
+
+pub fn worker(
+    pool: PgPool,
+    registry: JobRegistry,
+    config: WorkerConfig,
+) -> Worker<PgJobQueue, SystemClock> {
     Worker::new(
         Arc::new(PgJobQueue::new(pool)),
         Arc::new(SystemClock),

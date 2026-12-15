@@ -10,6 +10,7 @@ pub const DEFAULT_GITHUB_CLIENT_ID: &str = "Ov23liXjUY8hujgeJbNG";
 pub const DEFAULT_REPO_CACHE_DIR: &str = "repo-cache";
 pub const DEFAULT_WORKER_CONCURRENCY: u64 = 2;
 pub const DEFAULT_GIT_TIMEOUT_SECS: u64 = 600;
+pub const DEFAULT_POLL_INTERVAL_SECS: u64 = 60;
 
 pub struct Config {
     pub address: String,
@@ -21,6 +22,7 @@ pub struct Config {
     pub repo_cache_dir: PathBuf,
     pub worker_concurrency: NonZeroUsize,
     pub git_timeout: Duration,
+    pub poll_interval: Duration,
 }
 
 fn positive(
@@ -71,6 +73,11 @@ impl Config {
                 "CODDY_GIT_TIMEOUT_SECS",
                 DEFAULT_GIT_TIMEOUT_SECS,
             )?),
+            poll_interval: Duration::from_secs(positive(
+                &source,
+                "CODDY_POLL_INTERVAL_SECS",
+                DEFAULT_POLL_INTERVAL_SECS,
+            )?),
         })
     }
 }
@@ -108,6 +115,18 @@ mod tests {
         );
         assert_eq!(config.worker_concurrency.get(), 2);
         assert_eq!(config.git_timeout, std::time::Duration::from_secs(600));
+        assert_eq!(config.poll_interval, std::time::Duration::from_secs(60));
+    }
+
+    #[test]
+    fn lets_the_poll_interval_be_overridden() {
+        let mut values = values();
+        values.insert("CODDY_POLL_INTERVAL_SECS", "300".to_owned());
+
+        assert_eq!(
+            load(&values).unwrap().poll_interval,
+            std::time::Duration::from_secs(300)
+        );
     }
 
     #[test]
@@ -135,6 +154,8 @@ mod tests {
             ("CODDY_GIT_TIMEOUT_SECS", "0"),
             ("CODDY_GIT_TIMEOUT_SECS", "-1"),
             ("CODDY_GIT_TIMEOUT_SECS", "soon"),
+            ("CODDY_POLL_INTERVAL_SECS", "0"),
+            ("CODDY_POLL_INTERVAL_SECS", "often"),
             ("CODDY_REPO_CACHE_DIR", ""),
         ] {
             let mut values = values();

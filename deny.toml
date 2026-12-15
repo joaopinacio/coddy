@@ -11,11 +11,11 @@ wildcards = "deny"
 allow-wildcard-paths = true
 deny = [
     { crate = "axum", wrappers = ["api", "github-auth-http", "health-http", "platform", "repositories-http"] },
-    { crate = "sqlx", wrappers = ["api", "github-auth-postgres", "health-postgres", "jobs-postgres", "platform", "repositories-postgres"] },
+    { crate = "sqlx", wrappers = ["api", "github-auth-postgres", "health-postgres", "jobs-postgres", "platform", "pull-requests-postgres", "repositories-postgres"] },
     { crate = "platform", wrappers = ["api", "github-auth-http", "github-auth-postgres", "repositories-http"] },
     { crate = "health", wrappers = ["api", "health-http", "health-postgres"] },
     { crate = "reqwest", wrappers = ["github-api-github", "github-auth-github"] },
-    { crate = "github-api", wrappers = ["api", "github-api-github", "repositories-github"] },
+    { crate = "github-api", wrappers = ["api", "github-api-github", "pull-requests-github", "repositories-github"] },
     { crate = "github-api-github", wrappers = ["api"] },
     { crate = "github-auth", wrappers = ["api", "github-auth-github", "github-auth-http", "github-auth-postgres"] },
     { crate = "github-auth-github", wrappers = ["api"] },
@@ -25,6 +25,9 @@ deny = [
     { crate = "health-postgres", wrappers = ["api"] },
     { crate = "jobs", wrappers = ["api", "jobs-postgres"] },
     { crate = "jobs-postgres", wrappers = ["api"] },
+    { crate = "pull-requests", wrappers = ["api", "pull-requests-github", "pull-requests-postgres"] },
+    { crate = "pull-requests-github", wrappers = ["api"] },
+    { crate = "pull-requests-postgres", wrappers = ["api"] },
     { crate = "repo-cache", wrappers = ["api", "repo-cache-git"] },
     { crate = "repo-cache-git", wrappers = ["api"] },
     { crate = "repositories", wrappers = ["api", "repositories-github", "repositories-http", "repositories-postgres"] },

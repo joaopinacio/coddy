@@ -3,6 +3,7 @@ use std::time::Duration;
 use api::config::Config;
 use api::server::Shutdown;
 use github_auth_github::GithubUrls;
+use jobs::handler::JobRegistry;
 use tokio::net::TcpListener;
 
 #[tokio::main]
@@ -25,11 +26,20 @@ async fn main() -> anyhow::Result<()> {
         config.repo_cache_dir,
         config.git_timeout,
     )?);
-    let worker = api::clone_worker(
+    let registry = api::register_clone_job(JobRegistry::new(), cache);
+    let registry = api::register_poll_job(
+        registry,
+        api::poll_job(
+            pool.clone(),
+            api::github_client(github.clone(), github_api_url.clone())?,
+        ),
+    );
+    let worker = api::worker(
         pool.clone(),
-        cache,
+        registry,
         api::worker_config(config.worker_concurrency, config.git_timeout),
     );
+    let planner = api::poll_planner(pool.clone());
     let app = api::app(
         pool,
         github,
@@ -43,11 +53,18 @@ async fn main() -> anyhow::Result<()> {
         let stop = shutdown.signal();
         async move { worker.run(stop).await }
     });
+    let scheduling = tokio::spawn(api::run_poll_scheduler(
+        planner,
+        config.poll_interval,
+        shutdown.signal(),
+    ));
     let served = api::server::serve(listener, app, shutdown.signal()).await;
     shutdown.trigger();
     let drained = working.await;
+    let scheduled = scheduling.await;
     poller.abort();
     served?;
     drained?;
+    scheduled?;
     Ok(())
 }

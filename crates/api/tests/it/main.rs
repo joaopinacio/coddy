@@ -7,6 +7,7 @@ mod clone_job;
 mod github_auth;
 mod github_client;
 mod health;
+mod pull_requests;
 mod repositories;
 mod shutdown;
 mod support;

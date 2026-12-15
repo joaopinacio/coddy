@@ -51,6 +51,9 @@ dependencies = [
  "jobs",
  "jobs-postgres",
  "platform",
+ "pull-requests",
+ "pull-requests-github",
+ "pull-requests-postgres",
  "repo-cache",
  "repo-cache-git",
  "repositories",
@@ -63,6 +66,7 @@ dependencies = [
  "time",
  "tokio",
  "tower",
+ "tracing",
  "wiremock",
 ]
 

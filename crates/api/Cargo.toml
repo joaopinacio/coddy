@@ -24,6 +24,9 @@ jobs.workspace = true
 jobs-postgres.workspace = true
 platform.workspace = true
 repo-cache.workspace = true
+pull-requests.workspace = true
+pull-requests-github.workspace = true
+pull-requests-postgres.workspace = true
 repo-cache-git.workspace = true
 repositories.workspace = true
 repositories-github.workspace = true
@@ -31,6 +34,7 @@ repositories-http.workspace = true
 repositories-postgres.workspace = true
 sqlx = { workspace = true, features = ["macros", "migrate"] }
 time.workspace = true
+tracing.workspace = true
 tokio = { workspace = true, features = ["net", "signal", "sync", "time"] }
 
 [dev-dependencies]

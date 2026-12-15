@@ -256,9 +256,9 @@ async fn a_queued_clone_job_fills_the_cache_through_the_worker(pool: PgPool) {
         )
         .await
         .unwrap();
-    let worker = api::clone_worker(
+    let worker = api::worker(
         pool,
-        Arc::clone(&cache),
+        api::register_clone_job(jobs::handler::JobRegistry::new(), Arc::clone(&cache)),
         WorkerConfig {
             concurrency: std::num::NonZeroUsize::new(2).unwrap(),
             lease: time::Duration::seconds(60),
