@@ -14,14 +14,14 @@ Rust, axum, sqlx, PostgreSQL, Docker Compose.
 cp .env.example .env
 ```
 
-Set `CODDY_API_TOKEN` and `CODDY_SECRET_KEY` in `.env`. Generate each with `openssl rand -hex 32`. Then:
+Set `CODDY_API_TOKEN`, `CODDY_RUNNER_TOKEN` and `CODDY_SECRET_KEY` in `.env`. Generate each with `openssl rand -hex 32`. The two tokens must differ. Then:
 
 ```sh
 docker compose up --build
 curl localhost:3000/health
 ```
 
-Every route except `/health` needs `Authorization: Bearer <CODDY_API_TOKEN>`.
+Every route except `/health` needs `Authorization: Bearer <CODDY_API_TOKEN>`. This starts the database, the backend, two runners and the egress proxy.
 
 ## Sign in to GitHub
 
@@ -96,12 +96,44 @@ The repository content is untrusted, so the tree is never checked out. Git only 
 
 The build happens in `.incoming/` and is renamed into place when complete, so a crash leaves nothing usable and the next call for the same pull request wipes the leftovers. Asking again for the same repository and SHAs returns the existing snapshot. A pull request over `CODDY_SNAPSHOT_MAX_FILES`, `CODDY_SNAPSHOT_MAX_BYTES` or a 16 MiB diff is refused as too large. At startup the backend removes snapshots and leftovers older than `CODDY_SNAPSHOT_MAX_AGE_SECS`. Nothing creates snapshots yet: the review job comes later.
 
+## Runners and egress
+
+Review agents run in separate runner containers that cannot reach the database, the repository cache, GitHub or the open internet.
+
+| Network | Internal | Members |
+| --- | --- | --- |
+| `db_net` | yes | `db`, `backend` |
+| `runner_net` | yes | `backend`, `runner` replicas, `egress-proxy` |
+| `egress_net` | no | `backend`, `egress-proxy` |
+
+The `db` service is also on `db_host_net`, a normal network with no other member, only so its port stays published on `127.0.0.1` for development. Docker does not publish ports of containers that sit only on internal networks.
+
+A runner sits on `runner_net` alone, so it has no default route and no DNS for anything but `backend` and `egress-proxy`. It runs as a non-root user with `cap_drop: ALL`, `no-new-privileges`, a read-only root filesystem with a tmpfs `/tmp`, pid, memory and CPU limits, no Docker socket and no repository cache. It mounts the `snapshots` volume read-only. Its only environment is the runner token, the backend URL, the provider choice and the proxy variables.
+
+Runners pull work, the backend never connects to them. The backend serves an internal runner API on `CODDY_RUNNER_ADDRESS` (default `0.0.0.0:3001`), reachable on `runner_net` only and never published on the host. It needs `Authorization: Bearer <CODDY_RUNNER_TOKEN>`, and the user token does not work there, nor the runner token on the user API.
+
+| Route | Purpose |
+| --- | --- |
+| `POST /runner/v1/claims` | Claim a task. `204` when none is waiting. The answer carries the snapshot path, the prompt id, the deadline, `timeout_secs` and `lease_secs` |
+| `POST /runner/v1/tasks/{id}/heartbeat` | Extend the lease. Sent every third of the lease |
+| `POST /runner/v1/tasks/{id}/result` | Store the provider output (1 MiB at most) |
+| `POST /runner/v1/tasks/{id}/failure` | Report `timeout`, `crashed`, `output_too_large` or `provider_error` |
+
+A claim takes a lease of `CODDY_TASK_LEASE_SECS`. A runner that stops heartbeating loses the task: another claim takes it after the lease expires, up to 3 attempts, and the first runner's late reports get `409 lease_lost`. A reported failure is final. A task past its deadline fails with `deadline_exceeded`.
+
+The runner runs the provider in its own process group with an empty environment, a timeout from the task deadline and a cap on output size, and kills the whole group on timeout or lease loss. Only the `fake` provider exists for now (`CODDY_FAKE_BEHAVIOR` is `ok`, `slow` or `crash`, and a prompt id `fake-ok`, `fake-slow` or `fake-crash` overrides it per task).
+
+All outbound traffic from a runner goes through `egress-proxy` (Squid), set with `HTTPS_PROXY`. It accepts only `CONNECT` to port 443 of the hosts in `proxy/allowlist.txt` (`api.anthropic.com`, `claude.ai`, `platform.claude.com`, one per line, exact names) and answers `403` to everything else: IP literals, private and link-local ranges, the Docker host, other containers, GitHub. Edit the file and restart the proxy to change the allowlist. Replicas default to 2, change them with `CODDY_RUNNER_REPLICAS`.
+
+`scripts/verify-isolation.sh` starts the stack under a throwaway project name with random secrets and a fake upstream standing in for `api.anthropic.com`, then checks every runner replica with `docker exec` (network reach, proxy decisions, mounts, capabilities, user, limits). It prints one `PASS` or `FAIL` line per check, exits non-zero on any failure and removes everything it created. Set `KEEP_STACK=1` to leave it running. It needs Docker with Compose v2 and `curl`.
+
 ## Configuration
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `DATABASE_URL` | none, required | Postgres connection string |
 | `CODDY_API_TOKEN` | none, required | Bearer token for the API, at least 32 characters |
+| `CODDY_RUNNER_TOKEN` | none, required | Bearer token of the runner API and of the runners, at least 32 characters, must differ from `CODDY_API_TOKEN` |
 | `CODDY_SECRET_KEY` | none, required | 64 hex characters, encrypts stored credentials |
 | `CODDY_GITHUB_CLIENT_ID` | the Coddy app | Use your own GitHub OAuth app instead |
 | `ADDRESS` | `0.0.0.0:3000` | Listen address |
@@ -114,6 +146,22 @@ The build happens in `.incoming/` and is renamed into place when complete, so a 
 | `CODDY_SNAPSHOT_MAX_AGE_SECS` | `86400` | Snapshots older than this are removed at startup |
 | `CODDY_SNAPSHOT_MAX_FILES` | `50000` | Most files a snapshot may hold |
 | `CODDY_SNAPSHOT_MAX_BYTES` | `268435456` | Most bytes of file content a snapshot may hold |
+| `CODDY_RUNNER_ADDRESS` | `0.0.0.0:3001` | Listen address of the runner API |
+| `CODDY_TASK_LEASE_SECS` | `60` | Lease of a claimed task. A runner that does not heartbeat within it loses the task |
+| `CODDY_RUNNER_REPLICAS` | `2` | Compose only: number of runner containers |
+
+Runner container variables (set by Compose):
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `CODDY_BACKEND_URL` | none, required | Base URL of the runner API, `http://backend:3001` |
+| `CODDY_RUNNER_TOKEN` | none, required | Same value as the backend |
+| `CODDY_RUNNER_ID` | `HOSTNAME`, else `runner` | Name shown in the backend |
+| `CODDY_SNAPSHOT_DIR` | `/var/lib/coddy/snapshots` | Read-only snapshot root. Task paths outside it are refused |
+| `CODDY_RUNNER_PROVIDER` | `fake` | Provider adapter |
+| `CODDY_FAKE_BEHAVIOR` | `ok` | `ok`, `slow` or `crash` |
+| `CODDY_RUNNER_POLL_INTERVAL_SECS` | `2` | Wait between claims when no task is waiting |
+| `CODDY_RUNNER_MAX_OUTPUT_BYTES` | `1048576` | Provider output over this fails the task |
 
 ## Develop
 
@@ -125,8 +173,8 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-The tests also need `git` on the `PATH`.
+The tests also need `git` and `sh` on the `PATH`.
 
 ## Status
 
-Early development. GitHub sign-in and repository selection work. The repository cache is tested against local remotes, not yet against github.com. Pull requests are polled and review jobs are queued, tested against a mock of the GitHub API, not yet against github.com. Review snapshots are built and tested against local repositories, but no job calls them yet. Reviews themselves are not implemented yet.
+Early development. GitHub sign-in and repository selection work. The repository cache is tested against local remotes, not yet against github.com. Pull requests are polled and review jobs are queued, tested against a mock of the GitHub API, not yet against github.com. Review snapshots are built and tested against local repositories, but no job calls them yet. Runners, the runner API and the egress proxy work with a fake provider and are checked by `scripts/verify-isolation.sh`. No real provider and no reviews yet.
