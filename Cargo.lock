@@ -1122,6 +1122,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "jobs"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "serde_json",
+ "thiserror",
+ "time",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "jobserver"
 version = "0.1.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
