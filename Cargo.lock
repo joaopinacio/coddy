@@ -96,6 +96,7 @@ dependencies = [
  "provider-fake",
  "pull-requests",
  "pull-requests-github",
+ "pull-requests-http",
  "pull-requests-postgres",
  "repo-cache",
  "repo-cache-git",
@@ -106,6 +107,7 @@ dependencies = [
  "reviews",
  "reviews-claude",
  "reviews-fs",
+ "reviews-http",
  "reviews-postgres",
  "runner",
  "serde_json",
@@ -1614,6 +1616,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pull-requests-http"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "platform",
+ "pull-requests",
+ "serde",
+ "time",
+ "tracing",
+]
+
+[[package]]
 name = "pull-requests-postgres"
 version = "0.0.0"
 dependencies = [
@@ -1901,6 +1915,18 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "reviews-http"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "platform",
+ "reviews",
+ "serde",
+ "time",
+ "tracing",
 ]
 
 [[package]]

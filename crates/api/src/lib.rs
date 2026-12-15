@@ -1,5 +1,6 @@
 pub mod clone_job;
 pub mod config;
+pub mod heads;
 pub mod pipeline;
 pub mod polling;
 pub mod server;
@@ -37,6 +38,7 @@ use platform::auth::{ApiToken, require_bearer};
 use platform::secrets::{SecretBox, SecretKey};
 use pull_requests::planner::PollPlanner;
 use pull_requests::poll::PollService;
+use pull_requests::queries::PullRequestQueries;
 use pull_requests::tasks::{POLL_JOB_KIND, REVIEW_JOB_KIND};
 use pull_requests_github::GithubPullRequestClient;
 use pull_requests_postgres::PgPullRequestStore;
@@ -242,12 +244,20 @@ pub fn app(
     let health = Arc::new(HealthService::new(PgDatabaseProbe::new(pool.clone())));
     let repositories = Arc::new(RepositoryService::new(
         GithubRepositoryClient::new(client),
-        PgRepositoryStore::new(pool),
+        PgRepositoryStore::new(pool.clone()),
         CloneJobs(queue),
         SystemClock,
     ));
+    let reviews = Arc::new(PgReviewStore::new(pool.clone()));
+    let pulls = Arc::new(PullRequestQueries::new(
+        PgPullRequestStore::new(pool),
+        heads::ReviewHeads::new(reviews.clone()),
+    ));
     let protected = require_bearer(
-        github_auth_http::router(github).merge(repositories_http::router(repositories)),
+        github_auth_http::router(github)
+            .merge(repositories_http::router(repositories))
+            .merge(reviews_http::router(reviews))
+            .merge(pull_requests_http::router(pulls)),
         api_token,
     );
     Ok(platform::http::with_layers(

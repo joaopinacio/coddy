@@ -112,6 +112,31 @@ pub async fn send(
     uri: &str,
     token: Option<&str>,
 ) -> (StatusCode, serde_json::Value) {
+    let (status, bytes) = send_bytes(router, method, uri, token).await;
+    let body = if bytes.is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::from_slice(&bytes).expect("body is json")
+    };
+    (status, body)
+}
+
+pub async fn send_text(
+    router: &Router,
+    method: Method,
+    uri: &str,
+    token: Option<&str>,
+) -> (StatusCode, String) {
+    let (status, bytes) = send_bytes(router, method, uri, token).await;
+    (status, String::from_utf8(bytes).expect("body is text"))
+}
+
+async fn send_bytes(
+    router: &Router,
+    method: Method,
+    uri: &str,
+    token: Option<&str>,
+) -> (StatusCode, Vec<u8>) {
     let mut request = Request::builder().method(method).uri(uri);
     if let Some(token) = token {
         request = request.header("authorization", format!("Bearer {token}"));
@@ -122,13 +147,8 @@ pub async fn send(
         .await
         .expect("router answers");
     let status = response.status();
-    let bytes = to_bytes(response.into_body(), 4096)
+    let bytes = to_bytes(response.into_body(), 1024 * 1024)
         .await
         .expect("body reads");
-    let body = if bytes.is_empty() {
-        serde_json::Value::Null
-    } else {
-        serde_json::from_slice(&bytes).expect("body is json")
-    };
-    (status, body)
+    (status, bytes.to_vec())
 }

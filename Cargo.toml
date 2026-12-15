@@ -56,10 +56,12 @@ github-auth-postgres = { path = "crates/github-auth-postgres" }
 platform = { path = "crates/platform" }
 pull-requests = { path = "crates/pull-requests" }
 pull-requests-github = { path = "crates/pull-requests-github" }
+pull-requests-http = { path = "crates/pull-requests-http" }
 pull-requests-postgres = { path = "crates/pull-requests-postgres" }
 reviews = { path = "crates/reviews" }
 reviews-claude = { path = "crates/reviews-claude" }
 reviews-fs = { path = "crates/reviews-fs" }
+reviews-http = { path = "crates/reviews-http" }
 reviews-postgres = { path = "crates/reviews-postgres" }
 snapshots = { path = "crates/snapshots" }
 snapshots-git = { path = "crates/snapshots-git" }

@@ -9,6 +9,7 @@ mod github_client;
 mod health;
 mod pull_requests;
 mod repositories;
+mod review_api;
 mod reviews;
 mod runner;
 mod shutdown;
