@@ -1876,6 +1876,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "reviews-claude"
+version = "0.0.0"
+dependencies = [
+ "finder-prompt",
+ "provider-claude",
+ "reviews",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "reviews-fs"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "reviews",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "reviews-postgres"
 version = "0.0.0"
 dependencies = [
