@@ -14,6 +14,8 @@ pub const DEFAULT_SNAPSHOT_MAX_AGE_SECS: u64 = 86_400;
 pub const DEFAULT_WORKER_CONCURRENCY: u64 = 2;
 pub const DEFAULT_GIT_TIMEOUT_SECS: u64 = 600;
 pub const DEFAULT_POLL_INTERVAL_SECS: u64 = 60;
+pub const DEFAULT_RUNNER_ADDRESS: &str = "0.0.0.0:3001";
+pub const DEFAULT_TASK_LEASE_SECS: u64 = 60;
 
 pub struct Config {
     pub address: String,
@@ -21,6 +23,9 @@ pub struct Config {
     pub log_filter: String,
     pub api_token: ApiToken,
     pub secret_key: SecretKey,
+    pub runner_token: ApiToken,
+    pub runner_address: String,
+    pub task_lease: Duration,
     pub github_client_id: String,
     pub repo_cache_dir: PathBuf,
     pub worker_concurrency: NonZeroUsize,
@@ -61,12 +66,26 @@ impl Config {
     pub fn from_source(source: impl Fn(&str) -> Option<String>) -> anyhow::Result<Self> {
         let required = |key: &str| source(key).with_context(|| format!("{key} is not set"));
         let defaults = Limits::default();
+        let api_token = required("CODDY_API_TOKEN")?;
+        let runner_token = required("CODDY_RUNNER_TOKEN")?;
+        anyhow::ensure!(
+            api_token.trim() != runner_token.trim(),
+            "CODDY_RUNNER_TOKEN must differ from CODDY_API_TOKEN"
+        );
         Ok(Self {
             address: source("ADDRESS").unwrap_or_else(|| "0.0.0.0:3000".to_owned()),
             database_url: required("DATABASE_URL")?,
             log_filter: source("LOG_FILTER").unwrap_or_else(|| "info".to_owned()),
-            api_token: ApiToken::parse(&required("CODDY_API_TOKEN")?)
-                .context("CODDY_API_TOKEN is invalid")?,
+            api_token: ApiToken::parse(&api_token).context("CODDY_API_TOKEN is invalid")?,
+            runner_token: ApiToken::parse(&runner_token)
+                .context("CODDY_RUNNER_TOKEN is invalid")?,
+            runner_address: source("CODDY_RUNNER_ADDRESS")
+                .unwrap_or_else(|| DEFAULT_RUNNER_ADDRESS.to_owned()),
+            task_lease: Duration::from_secs(positive(
+                &source,
+                "CODDY_TASK_LEASE_SECS",
+                DEFAULT_TASK_LEASE_SECS,
+            )?),
             secret_key: SecretKey::from_hex(&required("CODDY_SECRET_KEY")?)
                 .context("CODDY_SECRET_KEY is invalid")?,
             github_client_id: source("CODDY_GITHUB_CLIENT_ID")
@@ -122,11 +141,13 @@ mod tests {
     use super::{Config, DEFAULT_GITHUB_CLIENT_ID};
 
     const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+    const RUNNER_TOKEN: &str = "fedcba9876543210fedcba9876543210";
 
     fn values() -> HashMap<&'static str, String> {
         HashMap::from([
             ("DATABASE_URL", "postgres://localhost/coddy".to_owned()),
             ("CODDY_API_TOKEN", TOKEN.to_owned()),
+            ("CODDY_RUNNER_TOKEN", RUNNER_TOKEN.to_owned()),
             ("CODDY_SECRET_KEY", "ab".repeat(32)),
         ])
     }
@@ -265,7 +286,12 @@ mod tests {
 
     #[test]
     fn each_required_value_stops_startup_when_missing() {
-        for key in ["DATABASE_URL", "CODDY_API_TOKEN", "CODDY_SECRET_KEY"] {
+        for key in [
+            "DATABASE_URL",
+            "CODDY_API_TOKEN",
+            "CODDY_RUNNER_TOKEN",
+            "CODDY_SECRET_KEY",
+        ] {
             let mut values = values();
             values.remove(key);
 
@@ -289,5 +315,47 @@ mod tests {
         values.insert("CODDY_SECRET_KEY", "not-hex".to_owned());
 
         assert!(load(&values).is_err());
+    }
+
+    #[test]
+    fn the_runner_settings_have_defaults_and_can_be_overridden() {
+        let config = load(&values()).unwrap();
+
+        assert_eq!(config.runner_address, "0.0.0.0:3001");
+        assert_eq!(config.task_lease, std::time::Duration::from_secs(60));
+
+        let mut values = values();
+        values.insert("CODDY_RUNNER_ADDRESS", "0.0.0.0:4001".to_owned());
+        values.insert("CODDY_TASK_LEASE_SECS", "90".to_owned());
+        let config = load(&values).unwrap();
+
+        assert_eq!(config.runner_address, "0.0.0.0:4001");
+        assert_eq!(config.task_lease, std::time::Duration::from_secs(90));
+    }
+
+    #[test]
+    fn the_runner_token_must_differ_from_the_api_token() {
+        let mut values = values();
+        values.insert("CODDY_RUNNER_TOKEN", TOKEN.to_owned());
+
+        let error = load(&values).err().expect("startup should fail");
+
+        assert!(error.to_string().contains("must differ"), "{error}");
+    }
+
+    #[test]
+    fn a_short_runner_token_or_lease_is_refused() {
+        for (key, value) in [
+            ("CODDY_RUNNER_TOKEN", "short"),
+            ("CODDY_TASK_LEASE_SECS", "0"),
+            ("CODDY_TASK_LEASE_SECS", "soon"),
+        ] {
+            let mut values = values();
+            values.insert(key, value.to_owned());
+
+            let error = load(&values).err().expect("startup should fail");
+
+            assert!(error.to_string().contains(key), "{key}={value}: {error}");
+        }
     }
 }

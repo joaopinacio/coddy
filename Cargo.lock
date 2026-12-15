@@ -13,6 +13,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "agent-tasks"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "thiserror",
+ "time",
+ "tokio",
+]
+
+[[package]]
+name = "agent-tasks-http"
+version = "0.0.0"
+dependencies = [
+ "agent-tasks",
+ "anyhow",
+ "axum",
+ "platform",
+ "runner-protocol",
+ "serde_json",
+ "time",
+ "tokio",
+ "tower",
+ "tracing",
+]
+
+[[package]]
+name = "agent-tasks-postgres"
+version = "0.0.0"
+dependencies = [
+ "agent-tasks",
+ "anyhow",
+ "sqlx",
+ "time",
+ "tokio",
+]
+
+[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -37,6 +74,9 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 name = "api"
 version = "0.0.0"
 dependencies = [
+ "agent-tasks",
+ "agent-tasks-http",
+ "agent-tasks-postgres",
  "anyhow",
  "axum",
  "github-api",
@@ -51,6 +91,8 @@ dependencies = [
  "jobs",
  "jobs-postgres",
  "platform",
+ "provider",
+ "provider-fake",
  "pull-requests",
  "pull-requests-github",
  "pull-requests-postgres",
@@ -60,6 +102,7 @@ dependencies = [
  "repositories-github",
  "repositories-http",
  "repositories-postgres",
+ "runner",
  "serde_json",
  "snapshots",
  "snapshots-git",
@@ -1327,6 +1370,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nix"
+version = "0.32.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
+dependencies = [
+ "bitflags",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+]
+
+[[package]]
 name = "nu-ansi-term"
 version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1484,6 +1539,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "provider"
+version = "0.0.0"
+dependencies = [
+ "nix",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "provider-fake"
+version = "0.0.0"
+dependencies = [
+ "provider",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -1781,6 +1855,34 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "runner"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "provider",
+ "provider-fake",
+ "reqwest",
+ "runner-protocol",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "time",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "runner-protocol"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "time",
 ]
 
 [[package]]

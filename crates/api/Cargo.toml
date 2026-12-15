@@ -9,6 +9,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+agent-tasks.workspace = true
+agent-tasks-http.workspace = true
+agent-tasks-postgres.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 github-api.workspace = true
@@ -40,6 +43,9 @@ tracing.workspace = true
 tokio = { workspace = true, features = ["net", "signal", "sync", "time"] }
 
 [dev-dependencies]
+provider.workspace = true
+provider-fake.workspace = true
+runner.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 tower = { workspace = true, features = ["util"] }

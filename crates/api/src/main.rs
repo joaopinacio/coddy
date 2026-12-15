@@ -47,6 +47,9 @@ async fn main() -> anyhow::Result<()> {
         api::worker_config(config.worker_concurrency, config.git_timeout),
     );
     let planner = api::poll_planner(pool.clone());
+    let tasks = api::task_service(pool.clone(), config.task_lease)?;
+    let runner_app = api::runner_app(tasks, config.runner_token, Duration::from_secs(10));
+    let runner_listener = TcpListener::bind(&config.runner_address).await?;
     let app = api::app(
         pool,
         github,
@@ -65,12 +68,19 @@ async fn main() -> anyhow::Result<()> {
         config.poll_interval,
         shutdown.signal(),
     ));
+    let serving_runners = tokio::spawn(api::server::serve(
+        runner_listener,
+        runner_app,
+        shutdown.signal(),
+    ));
     let served = api::server::serve(listener, app, shutdown.signal()).await;
     shutdown.trigger();
+    let served_runners = serving_runners.await;
     let drained = working.await;
     let scheduled = scheduling.await;
     poller.abort();
     served?;
+    served_runners??;
     drained?;
     scheduled?;
     Ok(())

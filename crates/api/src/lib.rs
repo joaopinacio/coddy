@@ -10,6 +10,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use agent_tasks::service::TaskService;
+use agent_tasks_postgres::PgTaskStore;
 use axum::Router;
 use github_api::domain::{GithubError, Token};
 use github_api::ports::TokenSource;
@@ -65,6 +67,12 @@ impl Clock for SystemClock {
 }
 
 impl jobs::ports::Clock for SystemClock {
+    fn now(&self) -> OffsetDateTime {
+        OffsetDateTime::now_utc()
+    }
+}
+
+impl agent_tasks::ports::Clock for SystemClock {
     fn now(&self) -> OffsetDateTime {
         OffsetDateTime::now_utc()
     }
@@ -236,6 +244,24 @@ pub fn app(
         health_http::router(health).merge(protected),
         timeout,
     ))
+}
+
+pub type PgTaskService = TaskService<PgTaskStore, SystemClock>;
+
+pub fn task_service(pool: PgPool, lease: Duration) -> anyhow::Result<Arc<PgTaskService>> {
+    let lease = time::Duration::try_from(lease)?;
+    Ok(Arc::new(TaskService::new(
+        PgTaskStore::new(pool),
+        SystemClock,
+        lease,
+    )))
+}
+
+pub fn runner_app(tasks: Arc<PgTaskService>, runner_token: ApiToken, timeout: Duration) -> Router {
+    platform::http::with_layers(
+        require_bearer(agent_tasks_http::router(tasks), runner_token),
+        timeout,
+    )
 }
 
 pub fn worker_config(concurrency: NonZeroUsize, git_timeout: Duration) -> WorkerConfig {
