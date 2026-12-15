@@ -3,7 +3,7 @@ unmaintained = "all"
 yanked = "deny"
 
 [licenses]
-allow = ["Apache-2.0", "BSD-3-Clause", "MIT", "Unicode-3.0", "Zlib"]
+allow = ["Apache-2.0", "BSD-3-Clause", "CDLA-Permissive-2.0", "ISC", "MIT", "Unicode-3.0", "Zlib"]
 private = { ignore = true }
 
 [bans]
@@ -11,11 +11,11 @@ wildcards = "deny"
 allow-wildcard-paths = true
 deny = [
     { crate = "axum", wrappers = ["api", "github-auth-http", "health-http", "platform"] },
-    { crate = "sqlx", wrappers = ["api", "health-postgres", "platform"] },
+    { crate = "sqlx", wrappers = ["api", "github-auth-postgres", "health-postgres", "platform"] },
     { crate = "platform", wrappers = ["api", "github-auth-http", "github-auth-postgres"] },
     { crate = "health", wrappers = ["api", "health-http", "health-postgres"] },
     { crate = "reqwest", wrappers = ["github-auth-github"] },
-    { crate = "github-auth", wrappers = ["github-auth-github", "github-auth-http", "github-auth-postgres"] },
+    { crate = "github-auth", wrappers = ["api", "github-auth-github", "github-auth-http", "github-auth-postgres"] },
     { crate = "github-auth-github", wrappers = ["api"] },
     { crate = "github-auth-http", wrappers = ["api"] },
     { crate = "github-auth-postgres", wrappers = ["api"] },
