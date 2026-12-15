@@ -20,7 +20,13 @@ github-auth-postgres.workspace = true
 health.workspace = true
 health-http.workspace = true
 health-postgres.workspace = true
+jobs.workspace = true
+jobs-postgres.workspace = true
 platform.workspace = true
+repositories.workspace = true
+repositories-github.workspace = true
+repositories-http.workspace = true
+repositories-postgres.workspace = true
 sqlx = { workspace = true, features = ["macros", "migrate"] }
 time.workspace = true
 tokio = { workspace = true, features = ["net", "signal", "time"] }

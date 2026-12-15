@@ -44,6 +44,24 @@ curl -H "Authorization: Bearer $CODDY_API_TOKEN" localhost:3000/auth/github
 | `GET /auth/github` | Sign-in status: `disconnected`, `pending`, `connected` or `reauthentication_required` |
 | `DELETE /auth/github` | Forget the stored credentials |
 
+## Monitor repositories
+
+After signing in, list the repositories your account can read and pick the ones to monitor:
+
+```sh
+curl -H "Authorization: Bearer $CODDY_API_TOKEN" localhost:3000/repositories/available
+curl -X PUT -H "Authorization: Bearer $CODDY_API_TOKEN" localhost:3000/repositories/OWNER/NAME
+curl -X DELETE -H "Authorization: Bearer $CODDY_API_TOKEN" localhost:3000/repositories/OWNER/NAME
+```
+
+| Route | Purpose |
+| --- | --- |
+| `GET /repositories/available` | Repositories the account owns, collaborates on or reaches through an organization, each with `monitored` |
+| `PUT /repositories/{owner}/{name}` | Monitor a repository. Checks GitHub access, stores it and queues a `repository.clone` job. Safe to repeat |
+| `DELETE /repositories/{owner}/{name}` | Stop monitoring. Safe to repeat |
+
+Forks can be selected and carry `fork: true`. Names outside the GitHub charset answer `400` with code `invalid_repository`. Errors are JSON `{"code": "..."}`.
+
 ## Configuration
 
 | Variable | Default | Purpose |
@@ -67,4 +85,4 @@ cargo test --workspace --locked
 
 ## Status
 
-Early development. GitHub sign-in works. Repository monitoring and reviews are not implemented yet.
+Early development. GitHub sign-in and repository selection work. Cloning, pull request polling and reviews are not implemented yet.
