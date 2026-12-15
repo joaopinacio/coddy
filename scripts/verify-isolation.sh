@@ -18,6 +18,10 @@ export CODDY_SECRET_KEY="$(random_hex 32)"
 export CODDY_RUNNER_REPLICAS="$EXPECTED_REPLICAS"
 export CODDY_RUNNER_PROVIDER=fake
 export CODDY_FAKE_BEHAVIOR=ok
+export CLAUDE_CODE_OAUTH_TOKEN=
+export ANTHROPIC_API_KEY=
+export CODDY_CLAUDE_MODEL=
+export CODDY_CLAUDE_MAX_TURNS=
 
 COMPOSE=(docker compose --env-file /dev/null -f compose.yaml -f scripts/isolation.compose.yaml)
 FAILED=0
@@ -157,11 +161,20 @@ for RUNNER in $RUNNERS; do
     docker exec "$RUNNER" bash -c 'test -e /var/run/docker.sock -o -e /run/docker.sock'
   expect_equal "$NAME: CODDY variables are only the runner ones" \
     "$(docker exec "$RUNNER" env | sed -n 's/^\(CODDY_[A-Z_]*\)=.*/\1/p' | sort | tr '\n' ' ')" \
-    "CODDY_BACKEND_URL CODDY_FAKE_BEHAVIOR CODDY_RUNNER_PROVIDER CODDY_RUNNER_TOKEN CODDY_SNAPSHOT_DIR "
+    "CODDY_BACKEND_URL CODDY_CLAUDE_MAX_TURNS CODDY_CLAUDE_MODEL CODDY_FAKE_BEHAVIOR CODDY_RUNNER_PROVIDER CODDY_RUNNER_TOKEN CODDY_SNAPSHOT_DIR "
   expect_failure "$NAME: no database URL or secret key in the environment" \
     docker exec "$RUNNER" bash -c 'env | grep -E "^(DATABASE_URL|CODDY_API_TOKEN|CODDY_SECRET_KEY|POSTGRES_[A-Z]*)="'
+  expect_failure "$NAME: no Claude credential is set while the fake provider runs" \
+    docker exec "$RUNNER" bash -c 'env | grep -E "^(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY)=."'
   expect_equal "$NAME: proxy variables point at the egress proxy" \
     "$(docker exec "$RUNNER" bash -c 'echo "$HTTPS_PROXY $HTTP_PROXY"')" "http://egress-proxy:3128 http://egress-proxy:3128"
+
+  expect_success "$NAME: the Claude Code CLI is installed and reports its version" \
+    docker exec "$RUNNER" bash -c '/usr/local/bin/claude --version | grep -Eq "^[0-9]+\.[0-9]+\.[0-9]+ \(Claude Code\)$"'
+  expect_failure "$NAME: the runner user cannot modify the Claude Code binary" \
+    docker exec "$RUNNER" bash -c 'test -w /usr/local/bin/claude -o -O /usr/local/bin/claude'
+  expect_equal "$NAME: Claude Code starts under the hardened profile with a tmpfs HOME and, with no credential, reports no_credential without any network" \
+    "$(docker exec "$RUNNER" bash -c 'mkdir -p /tmp/claude-probe/snap && cd /tmp/claude-probe/snap && echo hi | env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp/claude-probe DISABLE_TELEMETRY=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_UPDATES=1 timeout 60 claude -p --output-format json --tools Read,Grep,Glob --permission-mode dontAsk --max-turns 1 --strict-mcp-config --setting-sources user --no-session-persistence 2>&1 | grep -o "\"api_error\":\"no_credential\""; rm -rf /tmp/claude-probe')" '"api_error":"no_credential"'
 
   expect_success "$NAME: runs as a non-root user" test "$(docker exec "$RUNNER" id -u)" -gt 0
   expect_equal "$NAME: effective, permitted and bounding capabilities are empty" \
