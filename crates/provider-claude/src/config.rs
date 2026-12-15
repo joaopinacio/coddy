@@ -95,7 +95,8 @@ impl ClaudeConfig {
     }
 
     pub fn from_source(source: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
-        let mut config = Self::new(Credential::from_source(&source)?);
+        let source = |key: &str| source(key).filter(|value| !value.trim().is_empty());
+        let mut config = Self::new(Credential::from_source(source)?);
         if let Some(raw) = source("CODDY_CLAUDE_BIN") {
             config.program = absolute("CODDY_CLAUDE_BIN", &raw)?;
         }
@@ -122,9 +123,8 @@ impl ClaudeConfig {
             config.model = Some(model.to_owned());
         }
         for key in PROXY_KEYS {
-            let value = source(key).map(|value| value.trim().to_owned());
-            if let Some(value) = value.filter(|value| !value.is_empty()) {
-                config.proxy.push((key.to_owned(), value));
+            if let Some(value) = source(key) {
+                config.proxy.push((key.to_owned(), value.trim().to_owned()));
             }
         }
         Ok(config)
@@ -197,6 +197,23 @@ mod tests {
     }
 
     #[test]
+    fn blank_settings_count_as_unset_because_compose_passes_empty_values() {
+        let config = load(&[
+            TOKEN,
+            ("CODDY_CLAUDE_BIN", ""),
+            ("CODDY_CLAUDE_WORK_DIR", " "),
+            ("CODDY_CLAUDE_MAX_TURNS", ""),
+            ("CODDY_CLAUDE_MODEL", ""),
+        ])
+        .unwrap();
+
+        assert_eq!(config.program, PathBuf::from("/usr/local/bin/claude"));
+        assert_eq!(config.work_dir, PathBuf::from("/tmp"));
+        assert_eq!(config.max_turns, 30);
+        assert_eq!(config.model, None);
+    }
+
+    #[test]
     fn a_missing_credential_stops_the_configuration() {
         assert_eq!(
             load(&[]).unwrap_err(),
@@ -213,7 +230,6 @@ mod tests {
             ("CODDY_CLAUDE_WORK_DIR", "relative"),
             ("CODDY_CLAUDE_MODEL", "--dangerously-skip-permissions"),
             ("CODDY_CLAUDE_MODEL", "two words"),
-            ("CODDY_CLAUDE_MODEL", ""),
         ] {
             let error = load(&[TOKEN, (key, value)]).unwrap_err();
 
