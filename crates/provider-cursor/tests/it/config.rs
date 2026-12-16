@@ -7,7 +7,15 @@ use tempfile::TempDir;
 use crate::support::{ACCESS_EXP, NOW, auth_json, now};
 
 fn load(values: &[(&str, &str)]) -> Result<CursorConfig, ConfigError> {
-    let map: HashMap<&str, String> = values.iter().map(|(k, v)| (*k, (*v).to_owned())).collect();
+    let mut map: HashMap<&str, String> =
+        values.iter().map(|(k, v)| (*k, (*v).to_owned())).collect();
+    if let Some(auth) = map.get("CODDY_CURSOR_AUTH_FILE") {
+        let hooks = std::path::Path::new(auth).with_file_name("hooks.json");
+        if hooks.exists() {
+            map.entry("CODDY_CURSOR_HOOKS_FILE")
+                .or_insert_with(|| hooks.to_str().unwrap().to_owned());
+        }
+    }
     CursorConfig::from_source_with_clock(|key| map.get(key).cloned(), now)
 }
 
@@ -15,6 +23,14 @@ fn signed_in() -> (TempDir, String) {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("auth.json");
     std::fs::write(&path, auth_json(ACCESS_EXP, ACCESS_EXP + 1000)).unwrap();
+    let guard = dir.path().join("guard");
+    std::fs::write(&guard, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&guard, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::write(
+        dir.path().join("hooks.json"),
+        crate::support::hooks_json(guard.to_str().unwrap()),
+    )
+    .unwrap();
     let path = path.to_str().unwrap().to_owned();
     (dir, path)
 }

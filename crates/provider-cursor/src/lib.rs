@@ -1,5 +1,6 @@
 pub mod config;
 pub mod credential;
+pub mod hooks;
 pub mod prompts;
 pub mod stream;
 
@@ -15,6 +16,7 @@ use provider::{Invocation, Limits, Output, Provider, ProviderError};
 
 pub use config::{ConfigError, CursorConfig, Mode};
 pub use credential::{CredentialError, SignIn};
+pub use hooks::HooksError;
 pub use prompts::{Prompt, PromptRegistry};
 pub use stream::{Completion, Usage};
 
@@ -123,6 +125,8 @@ impl Provider for CursorProvider {
         let prompt = self.prompts.get(&invocation.prompt_id).ok_or_else(|| {
             ProviderError::Failed(format!("unknown prompt id {}", invocation.prompt_id))
         })?;
+        hooks::verify(&self.config.hooks_file)
+            .map_err(|error| ProviderError::Failed(error.to_string()))?;
         let sign_in = SignIn::read(&self.config.auth_file)
             .and_then(|sign_in| {
                 sign_in

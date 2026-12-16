@@ -66,6 +66,22 @@ pub struct Fake {
     pub work: TempDir,
     pub snapshot: TempDir,
     pub auth: PathBuf,
+    pub hooks: PathBuf,
+}
+
+pub fn hooks_json(guard: &str) -> String {
+    let entry = serde_json::json!([{"command": guard, "timeout": 10, "failClosed": true}]);
+    serde_json::json!({
+        "version": 1,
+        "hooks": {
+            "preToolUse": entry,
+            "beforeReadFile": entry,
+            "beforeShellExecution": entry,
+            "beforeMCPExecution": entry,
+            "subagentStart": entry,
+        }
+    })
+    .to_string()
 }
 
 pub struct Recorded {
@@ -141,11 +157,17 @@ impl Fake {
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         let auth = dir.path().join("auth.json");
         std::fs::write(&auth, auth_json(ACCESS_EXP, ACCESS_EXP + 86_400)).unwrap();
+        let guard = dir.path().join("guard");
+        std::fs::write(&guard, "#!/bin/sh\nexit 2\n").unwrap();
+        std::fs::set_permissions(&guard, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let hooks = dir.path().join("hooks.json");
+        std::fs::write(&hooks, hooks_json(guard.to_str().unwrap())).unwrap();
         Self {
             dir,
             work: TempDir::new().unwrap(),
             snapshot: TempDir::new().unwrap(),
             auth,
+            hooks,
         }
     }
 
@@ -163,6 +185,7 @@ impl Fake {
         CursorConfig::new(&self.auth)
             .program(self.program())
             .work_dir(self.work.path())
+            .hooks_file(&self.hooks)
             .clock(now)
     }
 

@@ -201,6 +201,19 @@ mod tests {
     }
 
     fn load(values: &HashMap<&'static str, String>) -> anyhow::Result<Config> {
+        let mut values = values.clone();
+        if let Some(auth) = values
+            .get("CODDY_CURSOR_AUTH_FILE")
+            .filter(|auth| !auth.is_empty())
+        {
+            let hooks = std::path::Path::new(auth).with_file_name("hooks.json");
+            if hooks.exists() {
+                values.insert(
+                    "CODDY_CURSOR_HOOKS_FILE",
+                    hooks.to_str().unwrap().to_owned(),
+                );
+            }
+        }
         Config::from_source(|key| values.get(key).cloned())
     }
 
@@ -401,7 +414,27 @@ mod tests {
 
     const FUTURE_JWT: &str = "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiJURVNUT05MWSIsImV4cCI6NDEwMjQ0NDgwMH0.c2lnc2lnc2ln";
 
+    fn install_guard(dir: &tempfile::TempDir) -> String {
+        let guard = dir.path().join("guard");
+        std::fs::write(&guard, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&guard, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let entry = serde_json::json!([{"command": guard, "failClosed": true}]);
+        let hooks = dir.path().join("hooks.json");
+        std::fs::write(
+            &hooks,
+            serde_json::json!({"version": 1, "hooks": {
+                "preToolUse": entry, "beforeReadFile": entry, "beforeShellExecution": entry,
+                "beforeMCPExecution": entry, "subagentStart": entry
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        hooks.to_str().unwrap().to_owned()
+    }
+
     fn auth_file(dir: &tempfile::TempDir, access: &str) -> String {
+        install_guard(dir);
         let path = dir.path().join("auth.json");
         std::fs::write(
             &path,

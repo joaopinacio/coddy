@@ -7,5 +7,6 @@ mod classification;
 mod command;
 mod config;
 mod credential;
+mod hooks;
 mod redaction;
 mod support;

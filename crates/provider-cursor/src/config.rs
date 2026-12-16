@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::credential::{CredentialError, SignIn};
+use crate::hooks::{self, DEFAULT_HOOKS_FILE, HooksError};
 
 pub const DEFAULT_PROGRAM: &str = "/usr/local/bin/cursor-agent";
 pub const DEFAULT_WORK_DIR: &str = "/tmp";
@@ -75,6 +76,8 @@ pub enum ConfigError {
     MissingAuthFile,
     #[error(transparent)]
     Credential(#[from] CredentialError),
+    #[error(transparent)]
+    Hooks(#[from] HooksError),
     #[error("{key} is invalid")]
     Invalid { key: &'static str },
 }
@@ -83,6 +86,7 @@ pub enum ConfigError {
 pub struct CursorConfig {
     pub(crate) program: PathBuf,
     pub(crate) auth_file: PathBuf,
+    pub(crate) hooks_file: PathBuf,
     pub(crate) proxy: Vec<(String, String)>,
     pub(crate) model: Option<String>,
     pub(crate) mode: Mode,
@@ -96,6 +100,7 @@ impl CursorConfig {
         Self {
             program: PathBuf::from(DEFAULT_PROGRAM),
             auth_file: auth_file.into(),
+            hooks_file: PathBuf::from(DEFAULT_HOOKS_FILE),
             proxy: Vec::new(),
             model: None,
             mode: Mode::Ask,
@@ -108,6 +113,12 @@ impl CursorConfig {
     #[must_use]
     pub fn program(mut self, program: impl Into<PathBuf>) -> Self {
         self.program = program.into();
+        self
+    }
+
+    #[must_use]
+    pub fn hooks_file(mut self, path: impl Into<PathBuf>) -> Self {
+        self.hooks_file = path.into();
         self
     }
 
@@ -159,6 +170,10 @@ impl CursorConfig {
         let auth_file = source(AUTH_FILE_KEY).ok_or(ConfigError::MissingAuthFile)?;
         let mut config = Self::new(absolute(AUTH_FILE_KEY, &auth_file)?).clock(clock);
         SignIn::read(&config.auth_file)?.ensure_fresh(clock())?;
+        if let Some(raw) = source("CODDY_CURSOR_HOOKS_FILE") {
+            config.hooks_file = absolute("CODDY_CURSOR_HOOKS_FILE", &raw)?;
+        }
+        hooks::verify(&config.hooks_file)?;
         if let Some(raw) = source("CODDY_CURSOR_BIN") {
             config.program = absolute("CODDY_CURSOR_BIN", &raw)?;
         }
