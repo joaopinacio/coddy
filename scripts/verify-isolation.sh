@@ -22,6 +22,8 @@ export CLAUDE_CODE_OAUTH_TOKEN=
 export ANTHROPIC_API_KEY=
 export CODDY_CLAUDE_MODEL=
 export CODDY_CLAUDE_MAX_TURNS=
+export CODDY_CURSOR_MODEL=
+export CODDY_CURSOR_MODE=
 
 COMPOSE=(docker compose --env-file /dev/null -f compose.yaml -f scripts/isolation.compose.yaml)
 FAILED=0
@@ -110,6 +112,12 @@ http_status() {
     echo "$2"' "$2" "$3" "$4" "$5" "$6" "$7" 2>/dev/null
 }
 
+guard_decision() {
+  docker exec "$1" bash -c 'rm -rf /tmp/guard; mkdir -p /tmp/guard/snap/head; echo x > /tmp/guard/snap/head/x.rs
+    printf "%s" "$0" | coddy-cursor-guard --base /tmp/guard > /tmp/guard/out; code=$?
+    printf "%s %s\n" "$(grep -o "\"permission\":\"[a-z]*\"" /tmp/guard/out | cut -d\" -f4)" "$code"; rm -rf /tmp/guard' "$2" 2>&1
+}
+
 DB="$(container db)"
 BACKEND="$(container backend)"
 PROXY="$(container egress-proxy)"
@@ -161,7 +169,7 @@ for RUNNER in $RUNNERS; do
     docker exec "$RUNNER" bash -c 'test -e /var/run/docker.sock -o -e /run/docker.sock'
   expect_equal "$NAME: CODDY variables are only the runner ones" \
     "$(docker exec "$RUNNER" env | sed -n 's/^\(CODDY_[A-Z_]*\)=.*/\1/p' | sort | tr '\n' ' ')" \
-    "CODDY_BACKEND_URL CODDY_CLAUDE_MAX_TURNS CODDY_CLAUDE_MODEL CODDY_FAKE_BEHAVIOR CODDY_RUNNER_PROVIDER CODDY_RUNNER_TOKEN CODDY_SNAPSHOT_DIR "
+    "CODDY_BACKEND_URL CODDY_CLAUDE_MAX_TURNS CODDY_CLAUDE_MODEL CODDY_CURSOR_MODE CODDY_CURSOR_MODEL CODDY_FAKE_BEHAVIOR CODDY_RUNNER_PROVIDER CODDY_RUNNER_TOKEN CODDY_SNAPSHOT_DIR "
   expect_failure "$NAME: no database URL or secret key in the environment" \
     docker exec "$RUNNER" bash -c 'env | grep -E "^(DATABASE_URL|CODDY_API_TOKEN|CODDY_SECRET_KEY|POSTGRES_[A-Z]*)="'
   expect_failure "$NAME: no Claude credential is set while the fake provider runs" \
@@ -175,6 +183,37 @@ for RUNNER in $RUNNERS; do
     docker exec "$RUNNER" bash -c 'test -w /usr/local/bin/claude -o -O /usr/local/bin/claude'
   expect_equal "$NAME: Claude Code starts under the hardened profile with a tmpfs HOME and, with no credential, reports no_credential without any network" \
     "$(docker exec "$RUNNER" bash -c 'mkdir -p /tmp/claude-probe/snap && cd /tmp/claude-probe/snap && echo hi | env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp/claude-probe DISABLE_TELEMETRY=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_UPDATES=1 timeout 60 claude -p --output-format json --tools Read,Grep,Glob --permission-mode dontAsk --max-turns 1 --strict-mcp-config --setting-sources user --no-session-persistence 2>&1 | grep -o "\"api_error\":\"no_credential\""; rm -rf /tmp/claude-probe')" '"api_error":"no_credential"'
+
+  expect_failure "$NAME: no Cursor sign-in file variable is set while the fake provider runs" \
+    docker exec "$RUNNER" bash -c 'env | grep -E "^(CODDY_CURSOR_AUTH_FILE|CURSOR_API_KEY|CURSOR_AUTH_TOKEN)="'
+  expect_failure "$NAME: no Cursor sign-in file exists in the container" \
+    docker exec "$RUNNER" bash -c 'test -e /run/secrets/cursor_auth'
+  expect_equal "$NAME: the Cursor Agent CLI is installed at the pinned version" \
+    "$(docker exec "$RUNNER" bash -c 'mkdir -p /tmp/cursor-probe && env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp/cursor-probe NODE_COMPILE_CACHE=/tmp/cursor-probe/cc /usr/local/bin/cursor-agent --version; rm -rf /tmp/cursor-probe')" "2026.12.04-3564be9"
+  expect_failure "$NAME: the runner user cannot modify the Cursor Agent CLI" \
+    docker exec "$RUNNER" bash -c 'test -w /opt/cursor-agent -o -w /opt/cursor-agent/cursor-agent -o -w /opt/cursor-agent/index.js -o -w /opt/cursor-agent/node'
+  expect_equal "$NAME: the Cursor hooks file and the guard belong to root and nobody else can write them" \
+    "$(docker exec "$RUNNER" bash -c 'stat -c "%U:%a" /etc/cursor /etc/cursor/hooks.json /usr/local/bin/coddy-cursor-guard | tr "\n" " "')" "root:755 root:644 root:755 "
+  expect_failure "$NAME: the runner user cannot write the Cursor hooks file or its directory" \
+    docker exec "$RUNNER" bash -c 'test -w /etc/cursor/hooks.json -o -w /etc/cursor; echo x >> /etc/cursor/hooks.json'
+  expect_equal "$NAME: every permission hook in the hooks file is fail-closed and runs the guard" \
+    "$(docker exec "$RUNNER" bash -c 'grep -c "failClosed.: true" /etc/cursor/hooks.json; grep -c "/usr/local/bin/coddy-cursor-guard" /etc/cursor/hooks.json' | tr '\n' ' ')" "5 5 "
+  expect_equal "$NAME: the runner user can read the hooks file" \
+    "$(docker exec "$RUNNER" bash -c 'head -c 1 /etc/cursor/hooks.json')" "{"
+  expect_equal "$NAME: the guard denies a write tool with exit 2" \
+    "$(guard_decision "$RUNNER" '{"hook_event_name":"preToolUse","workspace_roots":["/tmp/guard/snap"],"tool_name":"Write","tool_input":{"file_path":"/tmp/guard/snap/head/x.rs","content":"y"}}')" "deny 2"
+  expect_equal "$NAME: the guard denies a shell command with exit 2" \
+    "$(guard_decision "$RUNNER" '{"hook_event_name":"beforeShellExecution","workspace_roots":["/tmp/guard/snap"],"command":"id","cwd":"/tmp/guard/snap"}')" "deny 2"
+  expect_equal "$NAME: the guard denies a read outside the snapshot with exit 2" \
+    "$(guard_decision "$RUNNER" '{"hook_event_name":"preToolUse","workspace_roots":["/tmp/guard/snap"],"tool_name":"Read","tool_input":{"file_path":"/etc/passwd"}}')" "deny 2"
+  expect_equal "$NAME: the guard allows a read inside the snapshot with exit 0" \
+    "$(guard_decision "$RUNNER" '{"hook_event_name":"preToolUse","workspace_roots":["/tmp/guard/snap"],"tool_name":"Read","tool_input":{"file_path":"/tmp/guard/snap/head/x.rs"}}')" "allow 0"
+  expect_equal "$NAME: the guard fails closed on garbage input" \
+    "$(guard_decision "$RUNNER" 'not-json')" "deny 2"
+  expect_equal "$NAME: the Cursor Agent CLI starts under the hardened profile with a tmpfs HOME and, with no sign-in, reports it without any network" \
+    "$(docker exec "$RUNNER" bash -c 'mkdir -p /tmp/cursor-probe/snap /tmp/cursor-probe/.config /tmp/cursor-probe/.cursor && cd /tmp/cursor-probe/snap && env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp/cursor-probe XDG_CONFIG_HOME=/tmp/cursor-probe/.config CURSOR_CONFIG_DIR=/tmp/cursor-probe/.cursor CURSOR_DATA_DIR=/tmp/cursor-probe/.cursor NODE_COMPILE_CACHE=/tmp/cursor-probe/cc AGENT_CLI_CREDENTIAL_STORE=file NO_OPEN_BROWSER=1 NO_COLOR=1 timeout 60 cursor-agent status 2>&1 | grep -o "Not logged in"; rm -rf /tmp/cursor-probe')" "Not logged in"
+  expect_equal "$NAME: print mode accepts every flag the provider passes and, with no sign-in, stops asking for authentication without any network" \
+    "$(docker exec "$RUNNER" bash -c 'mkdir -p /tmp/cursor-probe/snap /tmp/cursor-probe/.config /tmp/cursor-probe/.cursor && cd /tmp/cursor-probe/snap && env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp/cursor-probe XDG_CONFIG_HOME=/tmp/cursor-probe/.config CURSOR_CONFIG_DIR=/tmp/cursor-probe/.cursor CURSOR_DATA_DIR=/tmp/cursor-probe/.cursor NODE_COMPILE_CACHE=/tmp/cursor-probe/cc AGENT_CLI_CREDENTIAL_STORE=file NO_OPEN_BROWSER=1 NO_COLOR=1 timeout 60 cursor-agent --print --output-format stream-json --trust --sandbox disabled --disable-auto-update --disable-project-configs --disable-indexing --exclude-workspace-context --workspace /tmp/cursor-probe/snap --mode ask "hello" 2>&1 | grep -o "Authentication required"; rm -rf /tmp/cursor-probe')" "Authentication required"
 
   expect_success "$NAME: runs as a non-root user" test "$(docker exec "$RUNNER" id -u)" -gt 0
   expect_equal "$NAME: effective, permitted and bounding capabilities are empty" \
@@ -220,6 +259,14 @@ for RUNNER in $RUNNERS; do
   done
   expect_equal "$NAME: proxy refuses an allowlisted name that resolves to a private address (platform.claude.com) with 403" \
     "$(connect_status "$RUNNER" platform.claude.com:443)" 403
+  for target in api2.cursor.sh:443 agentn.global.api5.cursor.sh:443; do
+    expect_equal "$NAME: proxy allows CONNECT $target (allowlisted, upstream is a local fake)" "$(connect_status "$RUNNER" "$target")" 200
+  done
+  for target in api3.cursor.sh:443 cursor.com:443 www.cursor.com:443 downloads.cursor.com:443 repo42.cursor.sh:443 \
+    x.api2.cursor.sh:443 cursor.sh:443 api2.cursor.sh:80 api2.cursor.sh.evil.example:443 evilapi2.cursor.sh:443 \
+    x.agentn.global.api5.cursor.sh:443 api5.cursor.sh:443 x.ai:443 grok.com:443; do
+    expect_equal "$NAME: proxy refuses CONNECT $target with 403" "$(connect_status "$RUNNER" "$target")" 403
+  done
   expect_equal "$NAME: proxy refuses a plain HTTP request to an allowlisted host with 403" \
     "$(forward_status "$RUNNER" http://api.anthropic.com/ api.anthropic.com)" 403
   expect_equal "$NAME: proxy refuses a plain HTTP request to github.com with 403" \

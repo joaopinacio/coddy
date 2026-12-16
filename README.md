@@ -124,6 +124,7 @@ At most 20 findings are kept. Every other finding is dropped and counted in `inv
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
+| `CODDY_REVIEW_PROVIDER` | `claude` | Provider that reviews new pull requests: `claude` or `cursor` |
 | `CODDY_REVIEW_AGENT_DEADLINE_SECS` | `600` | Time an agent task has to finish. The runner stops it at the deadline |
 | `CODDY_REVIEW_MAX_ATTEMPTS` | `3` | Most agent attempts per review for a failure that can pass |
 | `CODDY_REVIEW_RETRY_BACKOFF_SECS` | `30` | Wait before the second attempt. It doubles for each later one, at most 10 minutes |
@@ -173,11 +174,11 @@ Runners pull work, the backend never connects to them. The backend serves an int
 
 A claim takes a lease of `CODDY_TASK_LEASE_SECS`. A runner that stops heartbeating loses the task: another claim takes it after the lease expires, up to 3 attempts, and the first runner's late reports get `409 lease_lost`. A reported failure is final. A task past its deadline fails with `deadline_exceeded`.
 
-The runner runs the provider in its own process group with an empty environment, a timeout from the task deadline and a cap on output size, and kills the whole group on timeout or lease loss. The `fake` provider is the default (`CODDY_FAKE_BEHAVIOR` is `ok`, `slow`, `crash`, `finder`, `finder-fabricated` or `finder-invalid`, and a prompt id `fake-<behavior>` overrides it per task). The three `finder` behaviors answer like the review agent without a credential: `finder` reports one finding quoted from the first added line of the snapshot, `finder-fabricated` adds an invented one, `finder-invalid` answers with text that is not JSON. With the default `ok` behavior every review ends as inconclusive, because its answer is not a review result. The `claude` provider is described below.
+The runner runs the provider in its own process group with an empty environment, a timeout from the task deadline and a cap on output size, and kills the whole group on timeout or lease loss. The `fake` provider is the default (`CODDY_FAKE_BEHAVIOR` is `ok`, `slow`, `crash`, `finder`, `finder-fabricated` or `finder-invalid`, and a prompt id `fake-<behavior>` overrides it per task). The three `finder` behaviors answer like the review agent without a credential: `finder` reports one finding quoted from the first added line of the snapshot, `finder-fabricated` adds an invented one, `finder-invalid` answers with text that is not JSON. With the default `ok` behavior every review ends as inconclusive, because its answer is not a review result. The `claude` and `cursor` providers are described below.
 
-All outbound traffic from a runner goes through `egress-proxy` (Squid), set with `HTTPS_PROXY`. It accepts only `CONNECT` to port 443 of the hosts in `proxy/allowlist.txt` (`api.anthropic.com`, `claude.ai`, `platform.claude.com`, one per line, exact names) and answers `403` to everything else: IP literals, private and link-local ranges, the Docker host, other containers, GitHub. Edit the file and restart the proxy to change the allowlist. Replicas default to 2, change them with `CODDY_RUNNER_REPLICAS`.
+All outbound traffic from a runner goes through `egress-proxy` (Squid), set with `HTTPS_PROXY`. It accepts only `CONNECT` to port 443 of the hosts in `proxy/allowlist.txt` (`api.anthropic.com`, `claude.ai`, `platform.claude.com`, `api2.cursor.sh`, `agentn.global.api5.cursor.sh`, one per line, exact names) and answers `403` to everything else: IP literals, private and link-local ranges, the Docker host, other containers, GitHub. Edit the file and restart the proxy to change the allowlist. Replicas default to 2, change them with `CODDY_RUNNER_REPLICAS`.
 
-`scripts/verify-isolation.sh` starts the stack under a throwaway project name with random secrets and a fake upstream standing in for `api.anthropic.com`, then checks every runner replica with `docker exec` (network reach, proxy decisions, mounts, capabilities, user, limits). It prints one `PASS` or `FAIL` line per check, exits non-zero on any failure and removes everything it created. Set `KEEP_STACK=1` to leave it running. It needs Docker with Compose v2 and `curl`.
+`scripts/verify-isolation.sh` starts the stack under a throwaway project name with random secrets and a fake upstream standing in for the provider hosts, then checks every runner replica with `docker exec` (network reach, proxy decisions, mounts, capabilities, user, limits). It prints one `PASS` or `FAIL` line per check, exits non-zero on any failure and removes everything it created. Set `KEEP_STACK=1` to leave it running. It needs Docker with Compose v2 and `curl`.
 
 ## Claude Code provider
 
@@ -203,6 +204,46 @@ A failed run is classified so a review can end as inconclusive with a reason: `a
 Anthropic's Claude Code legal page says OAuth sign-in "is intended exclusively for purchasers of Claude Free, Pro, Max, Ultra, Team, and Enterprise subscription plans and is designed to support ordinary use of Claude Code", and that developers building products or services, including with the Agent SDK, "should use API key authentication through Claude Console". It forbids third-party developers to "route requests through Free, Pro, Max, or Ultra plan credentials on behalf of their users" and to "collect, store, or intermediate Claude.ai credentials or session tokens". It also says that nothing prevents "an end user from signing in to the unmodified Claude Code binary with their own Claude subscription, including where a platform hosts Claude Code".
 
 Running your own Coddy for your own repositories with your own `claude setup-token` token fits the last sentence, because the binary is unmodified and the account owner is the only user. Anthropic does not describe a self-hosted automated review service as ordinary, individual usage, though, and a long-lived token kept in `.env` is stored by you. Treat the subscription token as a gray area and use `ANTHROPIC_API_KEY` for anything shared, hosted for others or run at volume. Sources: https://code.claude.com/docs/en/legal-and-compliance, https://code.claude.com/docs/en/authentication, https://www.anthropic.com/legal/consumer-terms.
+
+## Cursor provider
+
+A task names its provider, `claude` or `cursor`. `CODDY_REVIEW_PROVIDER` (default `claude`) sets it for new reviews. A runner serves the providers listed in `CODDY_RUNNER_PROVIDER` and claims only tasks of those, so a Claude-only runner never takes a Cursor task. Use `claude,cursor` for both, `auto` for each one whose credential is set (`CLAUDE_CODE_OAUTH_TOKEN`, `CODDY_CURSOR_AUTH_FILE`), or `fake` (the default, which answers `claude` tasks). A runner refuses to start when a listed provider has no usable credential. A review that runs on one provider stays on it for its retries.
+
+With the `cursor` provider the runner runs the Cursor Agent CLI (`cursor-agent`, version and checksum pinned in the `Dockerfile`, the same package the official installer downloads) in print mode with `--output-format stream-json`, inside the snapshot, and keeps the last `result` event. The CLI has no JSON schema flag, so the prompt carries the schema and asks for one JSON object as the final message. Coddy accepts exactly that object, or the same object in one fenced block, and nothing else: any other text makes the review inconclusive with `invalid_output`. The object then goes through the same validator as Claude's.
+
+The prompt is a command line argument because this CLI version reads no prompt from stdin. The process starts with an explicit environment (a private `HOME` under `/tmp`, the config and data directories, the proxy variables, a locale and the switches `AGENT_CLI_CREDENTIAL_STORE=file`, `NO_OPEN_BROWSER`, `NODE_USE_ENV_PROXY`) and these flags: `--trust --sandbox disabled --disable-auto-update --disable-project-configs --disable-indexing --exclude-workspace-context --mode ask`. It does not get `--force`. Tools are limited three ways: `--mode ask`, a `cli-config.json` that denies shell, write, delete, web fetch and MCP, and a fail-closed hook (`/etc/cursor/hooks.json`, root-owned, read-only) that runs `coddy-cursor-guard`. The guard allows only `Read`, `List`, `Grep` and `Glob` on paths that resolve, through symlinks, inside the snapshot, and denies every other tool, a malformed or oversized request and any error. The runner checks that hooks file at start and before every run: it must exist, cover `preToolUse`, `beforeReadFile`, `beforeShellExecution`, `beforeMCPExecution` and `subagentStart` with `failClosed` entries, and each command must be an absolute path to an executable file, otherwise it refuses to start or fails the task before the CLI runs. The container is still the boundary that matters: read-only root, no capabilities, a read-only snapshot volume and the egress allowlist.
+
+Sign in once on your own machine and give the runner the file. Without `AGENT_CLI_CREDENTIAL_STORE=file` the CLI keeps the sign-in in the operating system keychain and writes no `auth.json`:
+
+```sh
+AGENT_CLI_CREDENTIAL_STORE=file cursor-agent login   # opens the browser, writes auth.json
+# the file is ~/.config/cursor/auth.json on Linux, ~/.cursor/auth.json on macOS
+cp ~/.cursor/auth.json /path/in/a/private/dir/auth.json   # keep it where only you can enter
+CODDY_CURSOR_AUTH_FILE=/path/in/a/private/dir/auth.json \
+  docker compose -f compose.yaml -f compose.cursor.yaml up --build
+```
+
+`compose.cursor.yaml` mounts the file as a Docker secret at `/run/secrets/cursor_auth`, serves the Cursor provider and makes new reviews use it (`CODDY_REVIEW_PROVIDER=cursor`). The file must be readable by the runner user (uid 10002) and replaced in place, not renamed, to be seen. Without this file Compose keeps working with the fake provider. `CODDY_CURSOR_AUTH_FILE` must hold a subscription sign-in: a file with an API key or cloud credentials is refused.
+
+At start the runner reads the file, checks its size (64 KiB), its JSON shape and the `exp` of its tokens (the later of the two), and refuses to start when it is missing, unreadable or expires within 10 minutes. Each run reads it again, copies it to the private `HOME` with mode 0600, and answers `auth_failed` when it has expired. The tokens never appear in a command line, a log, an error or the stored output.
+
+Browser sign-ins expire and the CLI may refresh them inside a run. A refresh is written to the private `HOME` and thrown away with it, so the mounted file never changes. Expect to run `cursor-agent login` again and replace the file when reviews start failing with `auth_failed`.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `CODDY_CURSOR_AUTH_FILE` | none | The `auth.json` of `cursor-agent login`, an absolute path |
+| `CODDY_CURSOR_MODEL` | the CLI default | Passed as `--model` |
+| `CODDY_CURSOR_MODE` | `ask` | `ask`, `plan` or `agent` (no mode flag) |
+| `CODDY_CURSOR_BIN` | `/usr/local/bin/cursor-agent` | Absolute path of the CLI |
+| `CODDY_CURSOR_HOOKS_FILE` | `/etc/cursor/hooks.json` | The hooks file the tool guard is installed in. Checked at start and before every run |
+| `CODDY_CURSOR_WORK_DIR` | `/tmp` | Writable directory that holds each run's `HOME` |
+| `CODDY_CURSOR_MAX_STREAM_BYTES` | `33554432` | Most bytes of the event stream. The final result is still capped by `CODDY_RUNNER_MAX_OUTPUT_BYTES` |
+
+A failed run is classified from stderr and from failed `result` events only, never from tool output: `auth_failed`, `rate_limited` (usage limit, 429), `overloaded`, `timeout`, `crashed`, `provider_error`.
+
+### Cursor subscription terms
+
+Cursor is now part of Grok Build. The Cursor CLI documentation that used to live at `cursor.com/docs/cli` redirects to a page about a different CLI (`grok`), so the flags above come from the pinned binary, not from current docs. Cursor's terms of service (https://cursor.com/terms-of-service, last updated 2026-09-03) say nothing about headless, CLI, scripted or automated use, about sharing credentials or about rate limits. What they do restrict (section 1.5) is reverse engineering, model extraction, using the Service to train a competing model, probing, scraping "data from the Service" and renting or selling the Service, and section 3 makes you "solely responsible for maintaining the confidentiality of your account and password". `--print` is an official non-interactive mode of the CLI. Treat automated use of a browser sign-in as ambiguous, neither allowed nor forbidden in writing: use your own account, for your own repositories, and do not share the file.
 
 ## Configuration
 
@@ -237,7 +278,7 @@ Runner container variables (set by Compose):
 | `CODDY_RUNNER_TOKEN` | none, required | Same value as the backend |
 | `CODDY_RUNNER_ID` | `HOSTNAME`, else `runner` | Name shown in the backend |
 | `CODDY_SNAPSHOT_DIR` | `/var/lib/coddy/snapshots` | Read-only snapshot root. Task paths outside it are refused |
-| `CODDY_RUNNER_PROVIDER` | `fake` | Provider adapter: `fake` or `claude` |
+| `CODDY_RUNNER_PROVIDER` | `fake` | `fake`, `auto`, or a comma-separated list of `claude` and `cursor` |
 | `CODDY_FAKE_BEHAVIOR` | `ok` | `ok`, `slow`, `crash`, `finder`, `finder-fabricated` or `finder-invalid` |
 | `CLAUDE_CODE_OAUTH_TOKEN` | none | Claude provider only. Token from `claude setup-token`. Set this or `ANTHROPIC_API_KEY`, not both |
 | `ANTHROPIC_API_KEY` | none | Claude provider only. Claude Console API key |
@@ -245,6 +286,7 @@ Runner container variables (set by Compose):
 | `CODDY_CLAUDE_MAX_TURNS` | `30` | Claude provider only. Turn limit passed as `--max-turns` |
 | `CODDY_CLAUDE_BIN` | `/usr/local/bin/claude` | Claude provider only. Absolute path of the CLI |
 | `CODDY_CLAUDE_WORK_DIR` | `/tmp` | Claude provider only. Writable directory that holds each run's `HOME` |
+| `CODDY_CURSOR_*` | see the Cursor provider | Cursor provider only |
 | `CODDY_RUNNER_POLL_INTERVAL_SECS` | `2` | Wait between claims when no task is waiting |
 | `CODDY_RUNNER_MAX_OUTPUT_BYTES` | `1048576` | Provider output over this fails the task |
 

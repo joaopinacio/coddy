@@ -1,0 +1,15 @@
+secrets:
+  cursor_auth:
+    file: ${CODDY_CURSOR_AUTH_FILE:?set CODDY_CURSOR_AUTH_FILE to the auth.json written by cursor-agent login}
+
+services:
+  backend:
+    environment:
+      CODDY_REVIEW_PROVIDER: ${CODDY_REVIEW_PROVIDER:-cursor}
+
+  runner:
+    secrets:
+      - cursor_auth
+    environment:
+      CODDY_RUNNER_PROVIDER: ${CODDY_RUNNER_PROVIDER:-auto}
+      CODDY_CURSOR_AUTH_FILE: /run/secrets/cursor_auth

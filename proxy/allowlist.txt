@@ -1,3 +1,5 @@
 api.anthropic.com
 claude.ai
 platform.claude.com
+api2.cursor.sh
+agentn.global.api5.cursor.sh
